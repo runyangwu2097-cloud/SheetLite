@@ -16,6 +16,7 @@ Use a Mac with Swift 5.9 or later and the Apple command line tools. Run from the
 
 ```sh
 scripts/build
+ditto -x -k dist/SheetLite.zip dist/
 open dist/SheetLite.app
 python3 -m venv .build/venv
 source .build/venv/bin/activate
