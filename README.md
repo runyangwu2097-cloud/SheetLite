@@ -1,0 +1,43 @@
+# SheetLite
+
+A lightweight spreadsheet editor for macOS 13+, built with Swift and AppKit. The first preview has a Simplified Chinese interface and works with local CSV, TSV and basic XLSX files.
+
+![SheetLite editing a two-sheet workbook](docs/screenshots/editor.png)
+
+## Try it
+
+Open the [sample workbook](Examples/采购明细.xlsx) with ⌘O. Double-click E2, replace 8 with 10 and press Return. F2 should change from 100 to 125. Save with ⌘S and reopen to check the result. The [CSV sample](Examples/订单.csv) includes leading zeros, quoted commas and embedded line breaks.
+
+Use the address box to jump to a cell, the formula bar to edit its contents and ⌘F to search. Drag to select a range. Copy, cut, paste, undo and redo use standard Mac shortcuts.
+
+## Build and test
+
+Use a Mac with Swift 5.9 or later and the Apple command line tools. Run from the repository root in a graphical login session.
+
+```sh
+scripts/build
+open dist/SheetLite.app
+python3 -m venv .build/venv
+source .build/venv/bin/activate
+python3 -m pip install openpyxl==3.1.5
+scripts/test
+scripts/ui-test
+```
+
+The build produces an ad hoc signed app and ZIP for local use. Python is only needed for testing. Run the tests in the order shown. The UI suite uses generated fixtures and writes snapshots to .build/test.
+
+## Preview limits
+
+- One document at a time. File I/O is synchronous. Limits include 32 MiB per input, 200,000 rows, 2,048 columns and a separate cell budget.
+- CSV fields stay textual. Use UTF-8 or BOM-marked UTF-16. XLSX supports multiple sheets, basic formatting, arithmetic and single-range SUM, AVERAGE, COUNT, MIN and MAX on the same sheet.
+- Complex workbooks may open read-only or be rejected. Date and number rendering is incomplete. Use copies of important workbooks until compatibility with your files is confirmed.
+
+## 中文使用说明
+
+在「文件」菜单打开 CSV 或 XLSX。双击单元格或选中后直接输入，回车提交，Esc 取消。按 ⌘Z 撤销，按 ⇧⌘Z 重做。底部标签可切换工作表。建议先用示例文件体验，含图表、合并单元格或复杂公式的工作簿可能只读。
+
+[设计方案](docs/proposal.md) · [自测记录](docs/test-report.md) · [深色界面](docs/screenshots/dark.png)
+
+## License
+
+[MIT](LICENSE). Includes [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) under its [MIT license](ZIPFoundation-LICENSE.txt).
