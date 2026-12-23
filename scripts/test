@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build/test
+python3 Tests/fixtures.py .build/test
+cp Tests/roundtrip.swift .build/test/main.swift
+echo 'do {try verifyFiles(URL(fileURLWithPath:".build/test"))} catch {print(error.localizedDescription);exit(1)}' >>.build/test/main.swift
+swiftc -I .build/release/Modules Sources/{Model,Workbook}.swift .build/test/main.swift .build/release/ZIPFoundation.build/*.o -o .build/test/check
+.build/test/check
+python3 Tests/fixtures.py .build/test verify

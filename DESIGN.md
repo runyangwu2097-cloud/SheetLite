@@ -1,0 +1,2 @@
+# SheetLite
+A native, compact spreadsheet workspace with the familiar WPS command hierarchy. Use one quiet toolbar, address box, formula line, fixed headers and a large uninterrupted grid. Native window chrome and system typography. Emerald selection, tinted axis headers, precise pixel rules, bottom worksheet tabs and live range statistics. Light and dark appearances. No promotional surface. Sample data belongs in an explicitly named example file.
