@@ -51,3 +51,22 @@ The build produces an ad hoc signed app and ZIP for local use. Python is only ne
 - **格式**　选中区域设置粗体、斜体、水平对齐、数字格式、文字颜色和填充色。CSV、TSV 只保存数据，行列尺寸和样式请另存为 XLSX。
 
 Sorting moves whole rows. The default skips the header and detected trailing summaries. Filters are temporary and do not remove data. Save as XLSX to preserve dimensions and cell formatting.
+
+## 发布与自动清理
+
+在 Apple Silicon Mac 上使用已登录的 GitHub CLI。更新 Info.plist 的版本号和构建号，运行测试，将发布提交推送到 main，确保工作区干净。准备好非空 Markdown 发布说明后执行下列命令，将路径换成实际文件。
+
+```sh
+python3 Tests/release_test.py
+scripts/release --notes /path/to/release-notes.md
+```
+
+发布脚本生成临时签名的 arm64 ZIP 及 SHA-256 文件，创建正式 GitHub Release。它核对标签提交、发布状态、回下载的两个附件、SHA-256、应用标识、版本、架构和签名。通过后清理 dist/v版本号/ 及其 downloaded/ 中本次和较旧版本的可识别 ZIP 与匹配校验文件。dist/SheetLite.zip 仅在与发布包完全相同时删除。保留 .app、说明文件、新版本、链接及无法确认的文件。脚本不会安装、退出或重启应用。
+
+已发布但校验失败时保留本地产物。在对应版本工作区重试下列命令，不会再次上传。
+
+```sh
+scripts/release --verify-only
+```
+
+单独执行 scripts/build 仍会保留本地 ZIP。网页或手动 gh 发布不会触发本机清理。

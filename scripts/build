@@ -21,4 +21,4 @@ codesign --verify --strict --deep "$app"
 ditto -c -k --norsrc --keepParent "$app" "$tmp/SheetLite.zip"
 ditto -x -k "$tmp/SheetLite.zip" "$tmp/check"
 codesign --verify --strict --deep "$tmp/check/SheetLite.app"
-mv "$tmp/SheetLite.zip" dist/SheetLite.zip
+mv "$tmp/SheetLite.zip" "${SHEETLITE_BUILD_OUTPUT:-dist/SheetLite.zip}"
