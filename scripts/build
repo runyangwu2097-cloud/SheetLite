@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+swift build -c release
+bin=$(swift build -c release --show-bin-path)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+app="$tmp/SheetLite.app"
+resources="$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$resources" "$tmp/Icon.iconset" dist
+cp Info.plist "$app/Contents/"
+cp "$bin/SheetLite" "$app/Contents/MacOS/"
+strip -x "$app/Contents/MacOS/SheetLite"
+swift scripts/icon.swift "$tmp/Icon.iconset"
+iconutil -c icns "$tmp/Icon.iconset" -o "$resources/SheetLite.icns"
+cp .build/checkouts/ZIPFoundation/LICENSE "$resources/ZIPFoundation-LICENSE.txt"
+cp LICENSE "$resources/LICENSE.txt"
+ditto "$bin/ZIPFoundation_ZIPFoundation.bundle" "$resources/ZIPFoundation_ZIPFoundation.bundle"
+codesign --force --timestamp=none -s "${SHEETLITE_SIGN_ID:--}" "$app"
+codesign --verify --strict --deep "$app"
+ditto -c -k --norsrc --keepParent "$app" "$tmp/SheetLite.zip"
+ditto -x -k "$tmp/SheetLite.zip" "$tmp/check"
+codesign --verify --strict --deep "$tmp/check/SheetLite.app"
+mv "$tmp/SheetLite.zip" dist/SheetLite.zip

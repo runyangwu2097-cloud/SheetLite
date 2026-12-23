@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+swiftc -D UITEST -I .build/release/Modules Sources/*.swift Tests/UI.swift .build/release/ZIPFoundation.build/*.o -o .build/test/SheetLiteTest
+.build/test/SheetLiteTest
