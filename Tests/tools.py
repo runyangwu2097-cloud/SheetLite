@@ -35,3 +35,11 @@ split = openpyxl.load_workbook(folder / "split.xlsx").active
 assert not split.merged_cells.ranges and not split.freeze_panes
 assert not split["H2"].alignment.wrap_text and split["E3"].border.top.style is None
 print("openpyxl verified panes, merged ranges, wrap, borders, replacements and removal")
+daily = openpyxl.load_workbook(folder / "daily.xlsx")
+assert daily.sheetnames == ["发货计划","采购明细","使用说明","采购备份"]
+assert daily.worksheets[3].sheet_state == "hidden"
+assert daily.worksheets[3].sheet_properties.tabColor.rgb == "FF2675D8"
+assert daily.active["F12"].value == "=D12*E12" and daily.active["A1"].font.underline
+assert openpyxl.load_workbook(folder / "unhidden.xlsx").worksheets[3].sheet_state == "visible"
+assert openpyxl.load_workbook(folder / "blank-multi.xlsx").worksheets[1]["A1"].value == "未命名"
+print("multi-sheet structure, tab colors, visibility and series verified")

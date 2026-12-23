@@ -19,6 +19,7 @@ struct Change {
   var values: [Cell: String]
   var location: Cell
   var snapshot: Sheet?
+  var workbook: [Sheet]?, structure = false
 }
 final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   let window = NSWindow(
@@ -33,6 +34,10 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   let zoom = NSPopUpButton(), tools = NSStackView(), badge = NSTextField(labelWithString: "")
   let replaceBar = NSStackView(), replacement = NSTextField(),
     findStatus = NSTextField(labelWithString: "")
+  weak var autoItem: NSMenuItem?
+  var recovery = Recovery()
+  var brush: CellStyle?, clip: Block?, clipID = -1
+  lazy var plus = NSButton(title: "+", target: self, action: #selector(addSheet))
   var book = Book(), index = 0
   var sheet: Sheet { book.sheets[index] }
   var formulaEnabled: Bool { book.xlsx || book.url == nil }
@@ -78,6 +83,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
       f.focusRingType = .none
       f.usesSingleLineMode = true
     }
+    field.usesSingleLineMode = false
     field.isBordered = true
     field.drawsBackground = true
     field.backgroundColor = .textBackgroundColor
@@ -137,6 +143,10 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     button("sum", "求和", #selector(sum))
     button("arrow.left.arrow.right", "替换", #selector(showReplace), text: true)
     setupReplace()
+    root.addSubview(plus)
+    plus.isBordered = false
+    plus.font = .systemFont(ofSize: 21)
+    plus.toolTip = "新建工作表"
     tabScroll.drawsBackground = false
     tabScroll.hasHorizontalScroller = true
     tabScroll.scrollerStyle = .overlay
@@ -181,7 +191,8 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     let extra: CGFloat = replaceBar.isHidden ? 0 : 40
     replaceBar.frame = NSMakeRect(14, 86, w - 28, 32)
     scroll.frame = NSMakeRect(0, 83 + extra, w, h - 140 - extra)
-    tabScroll.frame = NSMakeRect(14, h - 54, w - 135, 28)
+    tabScroll.frame = NSMakeRect(14, h - 54, w - 150, 28)
+    plus.frame = NSMakeRect(min(w - 130, 20 + tabs.fittingSize.width), h - 54, 30, 28)
     tabs.frame = NSMakeRect(0, 0, tabs.fittingSize.width, 28)
     zoom.frame = NSMakeRect(w - 96, h - 54, 82, 28)
     badge.frame = NSMakeRect(w - 111, h - 20, 94, 17)
@@ -189,8 +200,14 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     meta.frame = NSMakeRect(14, h - 20, w - 445, 17)
   }
   func setBook(_ b: Book, at n: Int = 0, cell: Cell = Cell(0, 0)) {
+    recovery.cancel()
+    recovery.auto = false
+    autoItem?.state = .off
+    brush = nil
+    clip = nil
     book = b
     index = min(n, b.sheets.count - 1)
+    if sheet.hidden { index = b.sheets.firstIndex(where: { !$0.hidden }) ?? 0 }
     undo = []
     redo = []
     search.stringValue = ""
@@ -198,10 +215,20 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     replacement.stringValue = ""
     window.title = b.url?.lastPathComponent ?? "未命名表格"
     window.representedURL = b.url
+    rebuildTabs()
+    activate(cell)
+  }
+  func rebuildTabs() {
+    let b = book
     for v in tabButtons { v.removeFromSuperview() }
     tabButtons = []
     for (i, s) in b.sheets.enumerated() {
-      let btn = NSButton(title: s.title, target: self, action: #selector(switchTab(_:)))
+      let btn = SheetTab()
+      btn.title = s.title
+      btn.owner = self
+      btn.target = self
+      btn.action = #selector(switchTab(_:))
+      btn.isHidden = s.hidden
       btn.tag = i
       btn.isBordered = false
       btn.wantsLayer = true
@@ -214,16 +241,19 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
       tabButtons.append(btn)
     }
     layout()
-    activate(cell)
   }
   func activate(_ c: Cell) {
     for b in tabButtons {
       let on = b.tag == index
-      b.layer?.backgroundColor = on ? green.withAlphaComponent(0.14).cgColor : nil
+      b.layer?.backgroundColor =
+        (rgb(book.sheets[b.tag].tabColor) ?? green).withAlphaComponent(
+          on ? 0.19 : book.sheets[b.tag].tabColor == nil ? 0 : 0.09
+        ).cgColor
       b.attributedTitle = NSAttributedString(
         string: book.sheets[b.tag].title,
         attributes: [
-          .foregroundColor: on ? green : NSColor.secondaryLabelColor,
+          .foregroundColor: rgb(book.sheets[b.tag].tabColor)
+            ?? (on ? green : NSColor.secondaryLabelColor),
           .font: NSFont.systemFont(ofSize: 13, weight: on ? .semibold : .regular),
         ])
     }
@@ -314,6 +344,12 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   }
   func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
     if textView.hasMarkedText() { return false }
+    if control === field && NSApp.currentEvent?.modifierFlags.contains(.option) == true
+      && NSApp.currentEvent?.keyCode == 36
+    {
+      lineBreak()
+      return true
+    }
     let cancel = command == #selector(NSResponder.cancelOperation(_:))
     let tab =
       command == #selector(NSResponder.insertTab(_:))
@@ -348,6 +384,16 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     update()
   }
   func swap(_ action: Change) -> Change {
+    if let pages = action.workbook {
+      let prev = Change(
+        index: index, values: [:], location: grid.point, workbook: book.sheets,
+        structure: book.structure)
+      book.sheets = pages
+      book.structure = action.structure
+      index = action.index
+      rebuildTabs()
+      return prev
+    }
     index = action.index
     if let snapshot = action.snapshot {
       let prev = sheet
@@ -374,6 +420,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     undo.append(swap(Change(index: index, values: values, location: grid.point)))
     if undo.count > 100 { undo.removeFirst() }
     redo = []
+    changed()
     grid.resize()
     update()
   }
@@ -382,6 +429,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     if let a = undo.popLast() {
       redo.append(swap(a))
       activate(a.location)
+      changed()
     }
   }
   @objc func redoAction() {
@@ -389,6 +437,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     if let a = redo.popLast() {
       undo.append(swap(a))
       activate(a.location)
+      changed()
     }
   }
   func erase() {
@@ -417,7 +466,10 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }.joined(
       separator: "\n")
     NSPasteboard.general.clearContents()
-    return NSPasteboard.general.setString(s, forType: .string)
+    let ok = NSPasteboard.general.setString(s, forType: .string)
+    clip = ok && sheet.filters.isEmpty ? Block(sheet, rs, cs, formulaEnabled) : nil
+    clipID = NSPasteboard.general.changeCount
+    return ok
   }
   func pasteRange() {
     guard sheet.filters.isEmpty else {

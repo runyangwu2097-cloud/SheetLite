@@ -15,6 +15,7 @@ extension Editor {
       while undo.lazy.filter({ $0.snapshot != nil }).count > 12 { undo.removeFirst() }
       redo = []
       book.sheets[index] = next
+      changed()
       grid.resize()
       update()
       window.makeFirstResponder(grid)
@@ -56,7 +57,7 @@ extension Editor {
       (
         "格式",
         [
-          "加粗", "斜体", "-", "左对齐", "居中", "右对齐", "-", "常规", "两位小数", "百分比", "-", "浅黄填充", "浅绿填充",
+          "加粗", "斜体", "下划线", "-", "左对齐", "居中", "右对齐", "-", "常规", "两位小数", "百分比", "-", "浅黄填充", "浅绿填充",
           "浅蓝填充", "无填充", "-", "红色文字", "绿色文字", "黑色文字",
         ]
       ),
@@ -98,6 +99,13 @@ extension Editor {
         {
           item.state = .on
         }
+      }
+    }
+    if group == "全部" || group == "格式" {
+      menu.addItem(.separator())
+      for name in ["格式刷", "选择性粘贴…", "清除内容", "清除格式", "全部清除"] {
+        menu.addItem(withTitle: name, action: #selector(dailyAction(_:)), keyEquivalent: "")
+          .target = self
       }
     }
     return menu
@@ -218,6 +226,7 @@ extension Editor {
                 if last.col >= cs.upperBound { st.edges.insert("right") }
               }
             case "加粗": st.bold = !base.bold
+            case "下划线": st.underline = !base.underline
             case "斜体": st.italic = !base.italic
             case "左对齐", "居中", "右对齐":
               st.align = title == "居中" ? "center" : title == "左对齐" ? "left" : "right"

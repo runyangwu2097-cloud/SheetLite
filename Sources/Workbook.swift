@@ -192,6 +192,7 @@ extension Book {
         if fonts.indices.contains(fo) {
           style.ink = fonts[fo].one("color")?.attr("rgb")
           style.bold = fonts[fo].one("b") != nil && fonts[fo].one("b")?.attr("val") != "0"
+          style.underline = fonts[fo].one("u") != nil
           style.italic = fonts[fo].one("i") != nil && fonts[fo].one("i")?.attr("val") != "0"
         }
         style.decimals = xf.attr("numFmtId") == "2"
@@ -203,13 +204,15 @@ extension Book {
       guard let rid = entry.attr("r:id"),
         let target = links.first(where: { $0.attr("Id") == rid })?.attr("Target")
       else { throw bad }
-      if let state = entry.attr("state"), state != "visible" {
-        warning = "包含隐藏工作表，仅供预览。"
+      let sheet = Sheet(entry.attr("name") ?? "Sheet")
+      sheet.hidden = entry.attr("state") == "hidden"
+      if entry.attr("state") == "veryHidden" {
+        warning = "含深度隐藏的工作表，仅供预览。"
         continue
       }
-      let sheet = Sheet(entry.attr("name") ?? "Sheet")
       sheet.path = target.hasPrefix("/") ? String(target.dropFirst()) : "xl/" + target
       let root = try xml(parts[sheet.path]).rootElement()!
+      sheet.tabColor = root.one("sheetPr")?.one("tabColor")?.attr("rgb")
       guard let body = root.one("sheetData") else { throw bad }
       if [
         "sheetProtection", "dataValidations", "drawing", "tableParts",
@@ -289,7 +292,7 @@ extension Book {
         warning = "存在暂不支持的公式，仅供预览。"
       }
     }
-    guard !sheets.isEmpty else { throw bad }
+    guard sheets.contains(where: { !$0.hidden }) else { throw bad }
   }
   func workbookData() throws -> Data {
     var files = parts
@@ -336,12 +339,27 @@ extension Book {
       }
       styleDoc = try xml(files["xl/styles.xml"])
     }
-    for sheet in sheets where !xlsx || !sheet.changes.isEmpty || sheet.modified {
-      let path = xlsx ? sheet.path : "xl/worksheets/sheet1.xml"
+    let paths = try sheetPaths(&files)
+    for (i, sheet) in sheets.enumerated()
+    where structure || !xlsx || !sheet.changes.isEmpty || sheet.modified {
+      let path = paths[i]
       let doc = try xml(
         files[path] ?? Data("<worksheet xmlns=\"\(ns)\"><sheetData/></worksheet>".utf8))
       let root = doc.rootElement()!
       let body = root.one("sheetData")!
+      if structure {
+        root.one("sheetViews")?.one("sheetView")?.removeAttribute(forName: "tabSelected")
+        let props = root.one("sheetPr") ?? XMLElement(name: "sheetPr")
+        if let color = sheet.tabColor {
+          if props.parent == nil { root.insertChild(props, at: 0) }
+          props.one("tabColor")?.detach()
+          let tab = XMLElement(name: "tabColor")
+          tab.set("rgb", color)
+          props.insertChild(tab, at: 0)
+        } else if props.one("tabColor")?.attr("rgb") != nil {
+          props.one("tabColor")?.detach()
+        }
+      }
       root.one("dimension")?.detach()
       sheet.writeLayout(root, body)
       try sheet.adjustXML(root, body)
@@ -500,7 +518,7 @@ extension XMLElement {
     let fo = Int(xf.attr("fontId") ?? "") ?? 0
     guard fonts.elems("font").indices.contains(fo) else { throw bad }
     let font = fonts.elems("font")[fo].copy() as! XMLElement
-    for (key, on) in [("b", style.bold), ("i", style.italic)] {
+    for (key, on) in [("b", style.bold), ("i", style.italic), ("u", style.underline)] {
       font.one(key)?.detach()
       if on { font.addChild(XMLElement(name: key)) }
     }
@@ -598,5 +616,65 @@ extension Sheet {
         root.insertChild(list, at: after + 1)
       }
     }
+  }
+}
+
+extension Book {
+  fileprivate func sheetPaths(_ files: inout [String: Data]) throws -> [String] {
+    guard structure else { return sheets.map { xlsx ? $0.path : "xl/worksheets/sheet1.xml" } }
+    guard !files.keys.contains(where: { $0.hasPrefix("xl/worksheets/_rels/") }) else {
+      throw Problem("工作表包含外部对象，不能安全重组。")
+    }
+    let wb = try xml(files["xl/workbook.xml"])
+    let links = try xml(files["xl/_rels/workbook.xml.rels"])
+    let types = try xml(files["[Content_Types].xml"])
+    guard let list = wb.rootElement()?.one("sheets"), let rels = links.rootElement(),
+      let ct = types.rootElement(), let active = sheets.firstIndex(where: { !$0.hidden })
+    else { throw bad }
+    for old in list.elems("sheet") { old.detach() }
+    for link in rels.elems("Relationship") where link.attr("Type") == rel + "/worksheet" {
+      if let target = link.attr("Target") {
+        let path = target.hasPrefix("/") ? String(target.dropFirst()) : "xl/" + target
+        files[path] = nil
+        for t in ct.elems("Override") where t.attr("PartName") == "/" + path { t.detach() }
+      }
+      link.detach()
+    }
+    let view = wb.rootElement()?.one("bookViews")?.one("workbookView")
+    view?.set("activeTab", String(active))
+    view?.set("firstSheet", String(active))
+    var paths = [String]()
+    for (i, s) in sheets.enumerated() {
+      let target = "worksheets/sheet\(i+1).xml"
+      let path = "xl/" + target
+      let rid = "rIdSheetLite\(i+1)"
+      guard !rels.elems("Relationship").contains(where: { $0.attr("Id") == rid }) else { throw bad }
+      paths.append(path)
+      if !s.path.isEmpty {
+        guard let data = parts[s.path] else { throw bad }
+        files[path] = data
+      }
+      let entry = XMLElement(name: "sheet")
+      entry.set("name", s.title)
+      entry.set("sheetId", String(i + 1))
+      entry.set("state", s.hidden ? "hidden" : "visible")
+      entry.addNamespace(XMLNode.namespace(withName: "r", stringValue: rel) as! XMLNode)
+      entry.set("r:id", rid)
+      list.addChild(entry)
+      let link = XMLElement(name: "Relationship")
+      link.set("Type", rel + "/worksheet")
+      link.set("Target", target)
+      link.set("Id", rid)
+      rels.addChild(link)
+      let type = XMLElement(name: "Override")
+      type.set("PartName", "/" + path)
+      type.set(
+        "ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")
+      ct.addChild(type)
+    }
+    files["xl/workbook.xml"] = wb.xmlData()
+    files["xl/_rels/workbook.xml.rels"] = links.xmlData()
+    files["[Content_Types].xml"] = types.xmlData()
+    return paths
   }
 }

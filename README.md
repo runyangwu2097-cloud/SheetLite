@@ -43,6 +43,21 @@ The build produces an ad hoc signed app and ZIP for local use. Python is only ne
 
 [MIT](LICENSE). Includes [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) under its [MIT license](ZIPFoundation-LICENSE.txt).
 
+## SheetLite 0.4.0
+
+Drag the lower-right handle down or right for a series. Drag a selection edge to move or hold Option to copy. Use the plus button to add a sheet, double-click its tab to rename it, drag to reorder or right-click for more actions. Save multi-sheet documents as XLSX.
+
+Committed changes are automatically saved to a local recovery draft. After an unexpected exit, choose whether to restore it. Automatic writing to the original file is opt-in for each document in the File menu. It pauses on external modifications. As with manual saves, writing back resets undo history.
+
+![Daily editing](docs/screenshots/daily.png)
+
+- **填充**　拖动选区右下角向下或向右延伸。数字、yyyy-MM-dd、yyyy/MM/dd 和中文星期可递增。双击填充柄沿相邻连续数据向下填充。⌘D、⌘R 从选区首行或首列复制。双击行列标题边界适配尺寸。
+- **选区**　拖边缘移动，按住 Option 拖动复制。移动不会重写其他单元格中指向原位置的公式。⇧⌘V 对本工作簿内复制的区域提供值、公式和常量、格式选项，外部剪贴板按文本粘贴。格式刷和清除操作在「单元格」菜单。
+- **快捷键**　⌘方向键跳至数据边界，按住 Shift 扩选。⌘1 打开格式菜单。⌘B、⌘I、⌘U 切换字形，⌘; 插入日期，F2 编辑，Option + Return 插入换行。
+- **工作表**　底部 + 新建，双击标签改名，拖动排序，右键复制、隐藏、取消隐藏、设置颜色或删除。至少保留一张可见工作表。含附属关系的工作簿暂不支持重组。
+- **自动保存**　首次提交编辑约 0.75 秒后异步写入本机恢复副本，位置为 ~/Library/Application Support/SheetLite/Recovery/draft。尚未提交或尚未落盘的修改可能丢失。正常保存、放弃或撤销至干净状态会清理副本。
+- **写回原件**　每次打开后可在「文件」菜单单独启用。停止修改约 5 秒后尝试保存，编辑中或弹窗期间延后。写回会清空撤销历史。检测到外部修改时停止写回，请另存为新文件。
+
 ## SheetLite 0.3.0
 
 Use the Layout menu (布局) to freeze the first row or column, merge and split cells, wrap text and set borders. Press ⇧⌘F to replace text in visible rows. Formula cells are skipped. Save to XLSX for persistent layout.

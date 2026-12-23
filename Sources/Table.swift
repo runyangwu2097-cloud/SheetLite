@@ -1,6 +1,6 @@
 import Foundation
 
-struct AxisEdit {
+struct AxisEdit: Codable {
   var row: Bool, start: Int, delta: Int
   var order: [Int: Int] = [:]
   func map(_ n: Int) -> Int? {
@@ -15,7 +15,7 @@ struct AxisEdit {
   }
   static let refs = try! NSRegularExpression(
     pattern: #"(?<![.A-Za-z0-9_])(\$?)([A-Za-z]+)(\$?)([1-9][0-9]*)"#)
-  func rewrite(_ s: String, offset: Int) throws -> String {
+  func rewrite(_ s: String, offset: Int, columnOffset: Int = 0) throws -> String {
     let t = NSMutableString(string: s)
     let matches = Self.refs.matches(in: s, range: NSRange(location: 0, length: t.length))
     for (i, m) in matches.enumerated().reversed() {
@@ -24,6 +24,7 @@ struct AxisEdit {
       guard var c = Cell(t.substring(with: m.range(at: 2)) + t.substring(with: m.range(at: 4)))
       else { throw Problem("引用超出范围。") }
       if !order.isEmpty {
+        if x.isEmpty { c.col += columnOffset }
         if y.isEmpty { c.row += offset }
       } else if let next = move(c) {
         c = next
@@ -59,6 +60,8 @@ extension Sheet {
   func copySheet() -> Sheet {
     let s = Sheet(title, rows)
     s.path = path
+    s.hidden = hidden
+    s.tabColor = tabColor
     s.styles = styles
     s.changes = changes
     s.formulas = formulas

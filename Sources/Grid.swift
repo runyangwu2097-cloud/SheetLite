@@ -10,7 +10,8 @@ func rgb(_ raw: String?) -> NSColor? {
 }
 func paint(
   _ s: String, _ rect: CGRect, _ color: NSColor = .labelColor, _ align: NSTextAlignment = .left,
-  _ bold: Bool = false, _ size: CGFloat = 13, _ italic: Bool = false, _ wrap: Bool = false
+  _ bold: Bool = false, _ size: CGFloat = 13, _ italic: Bool = false, _ wrap: Bool = false,
+  _ underline: Bool = false
 ) {
   let p = NSMutableParagraphStyle()
   p.alignment = align
@@ -20,7 +21,7 @@ func paint(
   if wrap {
     p.lineBreakMode = .byWordWrapping
     let attr: [NSAttributedString.Key: Any] = [
-      .font: f, .foregroundColor: color, .paragraphStyle: p,
+      .font: f, .foregroundColor: color, .paragraphStyle: p, .underlineStyle: underline ? 1 : 0,
     ]
     let text = String(s.prefix(4096)) as NSString
     let target = rect.insetBy(dx: 7, dy: 3)
@@ -37,7 +38,10 @@ func paint(
   let text = String(s.prefix(512)).replacingOccurrences(of: "\r", with: " ").replacingOccurrences(
     of: "\n", with: " ")
   (text as NSString).draw(
-    in: dest, withAttributes: [.font: f, .foregroundColor: color, .paragraphStyle: p])
+    in: dest,
+    withAttributes: [
+      .font: f, .foregroundColor: color, .paragraphStyle: p, .underlineStyle: underline ? 1 : 0,
+    ])
 }
 class Flipped: NSView { override var isFlipped: Bool { true } }
 final class Grid: Flipped {
@@ -59,6 +63,7 @@ final class Grid: Flipped {
   required init?(coder: NSCoder) { fatalError() }
   override var acceptsFirstResponder: Bool { true }
   var xs: [CGFloat] = [54], ys: [CGFloat] = [27]
+  var tracking: (fill: Bool, origin: Cell, target: Cell?)?
   var headerDrag: Bool?
   var drag: (row: Bool, i: Int, start: CGFloat, size: CGFloat, current: CGFloat)?
   var scale: CGFloat { rh / 30 }
@@ -255,13 +260,22 @@ final class Grid: Flipped {
           NSBezierPath(rect: f).addClip()
           paint(
             value, f, ink, alignment[style?.align ?? ""] ?? (alignRight ? .right : .left),
-            style?.bold ?? false, editor.fontSize, style?.italic ?? false, style?.wrap ?? false)
+            style?.bold ?? false, editor.fontSize, style?.italic ?? false, style?.wrap ?? false,
+            style?.underline ?? false)
           NSGraphicsContext.restoreGraphicsState()
         }
       }
     }
     NSColor.labelColor.withAlphaComponent(0.8).setFill()
     for stroke in strokes { stroke.fill() }
+    if let t = tracking, let dest = t.target {
+      let preview =
+        t.fill
+        ? area.union(rect(dest))
+        : rect(dest).union(rect(Cell(dest.row + rs.count - 1, dest.col + cs.count - 1)))
+      green.withAlphaComponent(0.14).setFill()
+      preview.fill()
+    }
     green.withAlphaComponent(0.09).setFill()
     area.fill()
     NSColor.textBackgroundColor.setStroke()
@@ -368,6 +382,10 @@ final class Grid: Flipped {
         if abs(edges[i] - n) <= 4 { i -= 1 }
         while i >= 0 && edges[i] == edges[i + 1] { i -= 1 }
         if i >= 0 && abs(edges[i + 1] - n) <= 4 {
+          if e.clickCount == 2 {
+            editor.autoFit(row: allCols, index: i)
+            return
+          }
           let size = edges[i + 1] - edges[i]
           drag = (allCols, i, allCols ? p.y : p.x, size, size)
           return
@@ -379,6 +397,25 @@ final class Grid: Flipped {
       select(
         Cell(allRows ? max(0, sheet.height - 1) : c.row, allCols ? max(0, sheet.width - 1) : c.col),
         extend: true, reveal: false)
+      return
+    }
+    let area = editorRect(point).union(editorRect(end))
+    if editor.brush != nil {
+      select(c)
+      return
+    }
+    if abs(p.x - area.maxX) <= 6 && abs(p.y - area.maxY) <= 6 {
+      if e.clickCount == 2 { editor.fillAdjacent() } else { tracking = (true, c, nil) }
+      return
+    }
+    if area.insetBy(dx: -3, dy: -3).contains(p) && !area.insetBy(dx: 4, dy: 4).contains(p) {
+      let (rs, cs) = range
+      tracking = (
+        false,
+        Cell(
+          min(max(c.row, rs.lowerBound), rs.upperBound),
+          min(max(c.col, cs.lowerBound), cs.upperBound)), nil
+      )
       return
     }
     select(c, extend: e.modifierFlags.contains(.shift))
@@ -394,6 +431,18 @@ final class Grid: Flipped {
       return
     }
     let c = at(convert(e.locationInWindow, from: nil))
+    if let t = tracking {
+      let (rs, cs) = range
+      let dest =
+        t.fill
+        ? Cell(max(c.row, rs.upperBound), max(c.col, cs.upperBound))
+        : Cell(
+          max(0, rs.lowerBound + c.row - t.origin.row), max(0, cs.lowerBound + c.col - t.origin.col)
+        )
+      tracking?.target = dest
+      needsDisplay = true
+      return
+    }
     if let row = headerDrag {
       select(
         row ? Cell(c.row, max(0, sheet.width - 1)) : Cell(max(0, sheet.height - 1), c.col),
@@ -404,6 +453,19 @@ final class Grid: Flipped {
   }
   override func mouseUp(with e: NSEvent) {
     headerDrag = nil
+    if let t = tracking {
+      tracking = nil
+      needsDisplay = true
+      if let dest = t.target {
+        editor.dragBlock(dest, fill: t.fill, copy: e.modifierFlags.contains(.option))
+      }
+      return
+    }
+    if let brush = editor.brush {
+      editor.brush = nil
+      editor.formatRange(brush)
+      return
+    }
     guard let d = drag else { return }
     drag = nil
     needsDisplay = true
@@ -413,6 +475,17 @@ final class Grid: Flipped {
     let shift = e.modifierFlags.contains(.shift)
     let c = shift ? end : point
     let last = sheet.merges[c] ?? c
+    if e.modifierFlags.contains(.command), (123...126).contains(e.keyCode) {
+      editor.jump(
+        e.keyCode == 125 ? 1 : e.keyCode == 126 ? -1 : 0,
+        e.keyCode == 124 ? 1 : e.keyCode == 123 ? -1 : 0, extend: shift)
+      return
+    }
+    if e.keyCode == 36 && e.modifierFlags.contains(.option) {
+      editor.edit(nil)
+      editor.lineBreak()
+      return
+    }
     switch e.keyCode {
     case 123: select(Cell(c.row, c.col - 1), extend: shift)
     case 124: select(Cell(c.row, last.col + 1), extend: shift)
@@ -421,7 +494,9 @@ final class Grid: Flipped {
     case 48: select(Cell(point.row, shift ? point.col - 1 : last.col + 1))
     case 36, 76, 120: editor.edit(nil)
     case 51, 117: editor.erase()
-    case 53: select(point)
+    case 53:
+      editor.brush = nil
+      select(point)
     default:
       if e.modifierFlags.intersection([.command, .control, .function]).isEmpty,
         let text = e.characters, !text.isEmpty

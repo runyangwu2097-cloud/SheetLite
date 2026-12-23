@@ -4,7 +4,7 @@ struct Problem: LocalizedError {
   let errorDescription: String?
   init(_ s: String) { errorDescription = s }
 }
-struct Cell: Hashable {
+struct Cell: Hashable, Codable {
   var row: Int, col: Int
   init(_ row: Int, _ col: Int) {
     self.row = row
@@ -39,13 +39,14 @@ struct Cell: Hashable {
     self.init(r - 1, c - 1)
   }
 }
-struct CellStyle: Hashable {
-  var wrap = false, edges = Set<String>(), borderChanged = false
+struct CellStyle: Hashable, Codable {
+  var underline = false, wrap = false, edges = Set<String>(), borderChanged = false
   var source = 0, align: String?, percent = false, italic = false, clearFill = false,
     numberChanged = false
   var fill: String?, ink: String?, bold = false, decimals = false
 }
-final class Sheet {
+final class Sheet: Codable {
+  var hidden = false, tabColor: String?
   var frozenRow = false, frozenCol = false, paneChanged = false, mergeChanged = false
   var merges = [Cell: Cell](), owners = [Cell: Cell]()
   var hasLayout: Bool { sized || !styled.isEmpty || paneChanged || mergeChanged }
@@ -224,11 +225,12 @@ struct Delimited {
   }
 }
 final class Book {
+  var structure = false
   var sheets = [Sheet]()
   var csv = Delimited(), parts = [String: Data]()
   var url: URL?, original = Data(), warning: String?
   var xlsx: Bool { !parts.isEmpty }
-  var dirty: Bool { sheets.contains { !$0.changes.isEmpty || $0.modified } }
+  var dirty: Bool { structure || sheets.contains { !$0.changes.isEmpty || $0.modified } }
   init() { sheets = [Sheet()] }
   init(data: Data, ext: String) throws {
     guard data.count <= 32 * 1024 * 1024 else { throw Problem("当前预览版仅打开 32 MiB 以内的文件。") }
@@ -253,7 +255,7 @@ final class Book {
     guard warning == nil else { throw Problem(warning!) }
     guard ["xlsx", "csv", "tsv"].contains(ext) else { throw Problem("请使用 .csv、.tsv 或 .xlsx 扩展名。") }
     let same = ext == url?.pathExtension.lowercased()
-    if xlsx && ext != "xlsx" { throw Problem("请保留 XLSX 格式，避免丢失工作表和格式。") }
+    if (xlsx || structure) && ext != "xlsx" { throw Problem("请保留 XLSX 格式，避免丢失工作表和格式。") }
     var data: Data
     if same && !dirty {
       data = original
@@ -272,7 +274,11 @@ final class Book {
       if ext != "xlsx" {
         guard try sheet.materialized() == fresh.rows else { throw Problem("保存后字段不一致，请检查分隔符。") }
       } else {
-        guard sheet.merges == fresh.merges, sheet.frozenRow == fresh.frozenRow,
+        guard
+          !structure
+            || (sheet.title == fresh.title && sheet.hidden == fresh.hidden
+              && sheet.tabColor == fresh.tabColor),
+          sheet.merges == fresh.merges, sheet.frozenRow == fresh.frozenRow,
           sheet.frozenCol == fresh.frozenCol
         else { throw Problem("工作表布局校验失败。") }
         for c in sheet.styled {

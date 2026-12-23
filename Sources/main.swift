@@ -19,7 +19,9 @@ extension Editor {
     alert.addButton(withTitle: "不保存")
     switch alert.runModal() {
     case .alertFirstButtonReturn: return saveToDisk(false)
-    case .alertThirdButtonReturn: return true
+    case .alertThirdButtonReturn:
+      recovery.clear()
+      return true
     default: return false
     }
   }
@@ -67,7 +69,7 @@ extension Editor {
     if asNew || dest == nil {
       let dialog = NSSavePanel()
       dialog.title = "存储表格"
-      let formats = book.xlsx ? ["xlsx"] : ["xlsx", "csv", "tsv"]
+      let formats = book.xlsx || book.structure ? ["xlsx"] : ["xlsx", "csv", "tsv"]
       let picker = NSPopUpButton()
       picker.addItems(withTitles: formats.map { $0.uppercased() })
       picker.selectItem(at: formats.firstIndex(of: dest?.pathExtension.lowercased() ?? "xlsx") ?? 0)
@@ -97,6 +99,7 @@ extension Editor {
     }
     do {
       let loaded = try book.save(url)
+      recovery.clear()
       setBook(loaded, at: index, cell: grid.point)
       NSDocumentController.shared.noteNewRecentDocumentURL(url)
       return true
@@ -157,6 +160,9 @@ final class App: NSObject, NSApplicationDelegate {
     file.addItem(.separator())
     command(file, "保存", #selector(Editor.save), "s", editor)
     command(file, "另存为…", #selector(Editor.saveAs), "S", editor)
+    editor.autoItem = file.addItem(
+      withTitle: "自动写回当前文件（5 秒）", action: #selector(Editor.toggleAuto(_:)), keyEquivalent: "")
+    editor.autoItem?.target = editor
     command(file, "关闭", #selector(NSWindow.performClose(_:)), "w")
     let edit = menu("编辑")
     command(edit, "撤销", #selector(Editor.undoAction), "z", editor)
@@ -170,10 +176,20 @@ final class App: NSObject, NSApplicationDelegate {
     command(edit, "查找", #selector(Editor.find), "f", editor)
     command(edit, "查找下一个", #selector(Editor.findNext), "g", editor)
     command(edit, "查找和替换…", #selector(Editor.showReplace), "F", editor)
+    let daily = menu("单元格")
+    for (title, key) in [
+      ("向下填充", "d"), ("向右填充", "r"), ("选择性粘贴…", "V"), ("格式刷", ""), ("设置单元格格式…", "1"), ("加粗", "b"),
+      ("斜体", "i"), ("下划线", "u"), ("插入当前日期", ";"), ("清除内容", ""), ("清除格式", ""), ("全部清除", ""),
+    ] {
+      command(daily, title, #selector(Editor.dailyAction(_:)), key, editor)
+    }
     let windows = menu("窗口")
     NSApp.windowsMenu = windows
     command(windows, "最小化", #selector(NSWindow.performMiniaturize(_:)), "m")
     command(windows, "缩放", #selector(NSWindow.performZoom(_:)), "")
+    #if !UITEST
+      if editor.offerRecovery() { return }
+    #endif
     if let pending { editor.load(pending) } else { editor.show() }
     #if UITEST
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { runUI(self.editor) }
