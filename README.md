@@ -42,3 +42,12 @@ The build produces an ad hoc signed app and ZIP for local use. Python is only ne
 ## License
 
 [MIT](LICENSE). Includes [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) under its [MIT license](ZIPFoundation-LICENSE.txt).
+
+## SheetLite 0.2.0
+
+- **行列**　点击行号或列标，拖选连续行列，使用工具栏或右键菜单插入、删除。拖动表头边界调整尺寸。⌘Z 可撤销，保存后清空撤销记录。
+- **排序**　选中一个单元格或整列，按该列的值整行升降序排列。默认跳过第一行和识别出的末尾汇总行。无表头时可选择含首行排序。选中部分连续多行时只重排这些行。
+- **筛选**　按当前列包含的文字筛选，可叠加多列。筛选只改变视图，汇总公式仍包含隐藏行。保存会保留全部数据并重置筛选。请先清除筛选再排序、插删或粘贴。
+- **格式**　选中区域设置粗体、斜体、水平对齐、数字格式、文字颜色和填充色。CSV、TSV 只保存数据，行列尺寸和样式请另存为 XLSX。
+
+Sorting moves whole rows. The default skips the header and detected trailing summaries. Filters are temporary and do not remove data. Save as XLSX to preserve dimensions and cell formatting.

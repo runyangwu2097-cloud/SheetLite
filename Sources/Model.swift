@@ -39,10 +39,14 @@ struct Cell: Hashable {
     self.init(r - 1, c - 1)
   }
 }
-struct CellStyle {
+struct CellStyle: Hashable {
+  var source = 0, align: String?, percent = false, italic = false, clearFill = false,
+    numberChanged = false
   var fill: String?, ink: String?, bold = false, decimals = false
 }
 final class Sheet {
+  var axes = [AxisEdit](), styled = Set<Cell>(), sized = false
+  var widths = [Int: CGFloat](), heights = [Int: CGFloat](), filters = [Int: String]()
   var styles = [Cell: CellStyle]()
   var calculations = [Cell: Double]()
 
@@ -204,7 +208,7 @@ final class Book {
   var csv = Delimited(), parts = [String: Data]()
   var url: URL?, original = Data(), warning: String?
   var xlsx: Bool { !parts.isEmpty }
-  var dirty: Bool { sheets.contains { !$0.changes.isEmpty } }
+  var dirty: Bool { sheets.contains { !$0.changes.isEmpty || $0.modified } }
   init() { sheets = [Sheet()] }
   init(data: Data, ext: String) throws {
     guard data.count <= 32 * 1024 * 1024 else { throw Problem("当前预览版仅打开 32 MiB 以内的文件。") }

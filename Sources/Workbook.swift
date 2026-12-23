@@ -174,12 +174,16 @@ extension Book {
         let fi = Int(xf.attr("fillId") ?? "") ?? -1
         let fo = Int(xf.attr("fontId") ?? "") ?? -1
         var style = CellStyle()
+        style.source = styles.count
+        style.align = xf.one("alignment")?.attr("horizontal")
+        style.percent = ["9", "10"].contains(xf.attr("numFmtId") ?? "")
         if fills.indices.contains(fi) {
           style.fill = fills[fi].one("patternFill")?.one("fgColor")?.attr("rgb")
         }
         if fonts.indices.contains(fo) {
           style.ink = fonts[fo].one("color")?.attr("rgb")
-          style.bold = fonts[fo].one("b") != nil
+          style.bold = fonts[fo].one("b") != nil && fonts[fo].one("b")?.attr("val") != "0"
+          style.italic = fonts[fo].one("i") != nil && fonts[fo].one("i")?.attr("val") != "0"
         }
         style.decimals = xf.attr("numFmtId") == "2"
         styles.append(style)
@@ -204,7 +208,19 @@ extension Book {
       ].contains(where: { root.one($0) != nil }) {
         warning = "工作表包含保护、合并或高级格式，仅供预览。"
       }
+      for col in root.one("cols")?.elems("col") ?? [] {
+        if let a = Int(col.attr("min") ?? ""), let b = Int(col.attr("max") ?? ""), a > 0, a <= b,
+          a <= 2048, let w = Double(col.attr("width") ?? ""), w.isFinite
+        {
+          for i in a...min(b, 2048) { sheet.widths[i - 1] = min(1800, max(36, w * 7)) }
+        }
+      }
       for row in body.elems("row") {
+        if let r = Int(row.attr("r") ?? ""), r > 0, r <= 200000,
+          let h = Double(row.attr("ht") ?? ""), h.isFinite
+        {
+          sheet.heights[r - 1] = min(540, max(18, h * 4 / 3))
+        }
         for node in row.elems("c") {
           guard let c = Cell(node.attr("r") ?? ""), Int(row.attr("r") ?? "") == c.row + 1 else {
             throw bad
@@ -266,14 +282,42 @@ extension Book {
         <workbook xmlns="\(ns)" xmlns:r="\(rel)"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>
         """.utf8)
     }
-    for sheet in sheets where !xlsx || !sheet.changes.isEmpty {
+    var styleDoc: XMLDocument?
+    var ids = [CellStyle: Int]()
+    if sheets.contains(where: { !$0.styled.isEmpty }) {
+      if files["xl/styles.xml"] == nil {
+        let links = try xml(files["xl/_rels/workbook.xml.rels"])
+        let types = try xml(files["[Content_Types].xml"])
+        let link = XMLElement(name: "Relationship")
+        link.set("Id", "rIdSheetLiteStyles")
+        link.set("Type", rel + "/styles")
+        link.set("Target", "styles.xml")
+        links.rootElement()!.addChild(link)
+        let type = XMLElement(name: "Override")
+        type.set("PartName", "/xl/styles.xml")
+        type.set(
+          "ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml")
+        types.rootElement()!.addChild(type)
+        files["xl/_rels/workbook.xml.rels"] = links.xmlData()
+        files["[Content_Types].xml"] = types.xmlData()
+        files["xl/styles.xml"] = Data(
+          """
+          <styleSheet xmlns="\(ns)"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>
+          """.utf8)
+      }
+      styleDoc = try xml(files["xl/styles.xml"])
+    }
+    for sheet in sheets where !xlsx || !sheet.changes.isEmpty || sheet.modified {
       let path = xlsx ? sheet.path : "xl/worksheets/sheet1.xml"
       let doc = try xml(
         files[path] ?? Data("<worksheet xmlns=\"\(ns)\"><sheetData/></worksheet>".utf8))
       let root = doc.rootElement()!
       let body = root.one("sheetData")!
       root.one("dimension")?.detach()
+      try sheet.adjustXML(root, body)
       var dirty = Set(sheet.changes.keys).union(sheet.formulas)
+      let content = dirty
+      dirty.formUnion(sheet.styled)
       if !xlsx {
         for (r, row) in sheet.rows.enumerated() {
           for col in row.indices where !row[col].isEmpty { dirty.insert(Cell(r, col)) }
@@ -302,6 +346,12 @@ extension Book {
             let next = oldColumns.first { $0 > c.col }.flatMap { cells[$0] }
             row.insert(node, before: next ?? row.one("extLst"))
           }
+          if sheet.styled.contains(c), let style = sheet.styles[c], let st = styleDoc?.rootElement()
+          {
+            if ids[style] == nil { ids[style] = try st.addStyle(style) }
+            node.set("s", String(ids[style]!))
+            if xlsx && !content.contains(c) { continue }
+          }
           for name in ["v", "is", "f"] { node.one(name)?.detach() }
           node.removeAttribute(forName: "t")
           let value = sheet[c]
@@ -328,6 +378,7 @@ extension Book {
       }
       files[path] = doc.xmlData(options: [.nodePreserveWhitespace, .nodeCompactEmptyElement])
     }
+    if let styleDoc { files["xl/styles.xml"] = styleDoc.xmlData(options: .nodeCompactEmptyElement) }
     let out = try Archive(accessMode: .create)
     for (path, bytes) in files.sorted(by: { $0.key < $1.key }) {
       try out.addEntry(
@@ -338,5 +389,123 @@ extension Book {
     }
     guard let data = out.data else { throw bad }
     return data
+  }
+}
+
+extension Sheet {
+  fileprivate func adjustXML(_ root: XMLElement, _ body: XMLElement) throws {
+    if !axes.isEmpty {
+      guard
+        ["hyperlinks", "autoFilter", "rowBreaks", "colBreaks", "legacyDrawing", "sortState"]
+          .allSatisfy({ root.one($0) == nil })
+      else { throw Problem("工作表含链接、分页或已有筛选，无法安全重排。") }
+      for a in axes {
+        let rows = body.elems("row")
+        var moved = [(Int, XMLElement)]()
+        for row in rows {
+          guard let n = Int(row.attr("r") ?? ""), n > 0 else { throw bad }
+          row.detach()
+          guard let r = a.row ? a.map(n - 1) : n - 1 else { continue }
+          row.set("r", String(r + 1))
+          row.removeAttribute(forName: "spans")
+          for node in row.elems("c") {
+            guard let old = Cell(node.attr("r") ?? "") else { throw bad }
+            if let c = a.move(old) { node.set("r", c.name) } else { node.detach() }
+          }
+          moved.append((r, row))
+        }
+        for (_, row) in moved.sorted(by: { $0.0 < $1.0 }) { body.addChild(row) }
+      }
+    }
+    if sized || !axes.isEmpty {
+      let old = root.one("cols")
+      if old?.elems("col").contains(where: {
+        $0.attr("style") != nil || $0.attr("hidden") == "1" || $0.attr("outlineLevel") != nil
+          || (Int($0.attr("max") ?? "") ?? 0) > 2048
+      }) == true {
+        throw Problem("分组、隐藏或特殊列无法安全重写。")
+      }
+      old?.detach()
+      if !widths.isEmpty {
+        let cols = XMLElement(name: "cols")
+        for i in widths.keys.sorted() {
+          let col = XMLElement(name: "col")
+          col.set("min", String(i + 1))
+          col.set("max", String(i + 1))
+          col.set("width", String(Double(widths[i]!) / 7))
+          col.set("customWidth", "1")
+          cols.addChild(col)
+        }
+        root.insert(cols, before: body)
+      }
+      var remaining = heights
+      for row in body.elems("row") {
+        if let n = Int(row.attr("r") ?? ""), let h = remaining.removeValue(forKey: n - 1) {
+          row.set("ht", String(Double(h) * 0.75))
+          row.set("customHeight", "1")
+        }
+      }
+      for n in remaining.keys.sorted() {
+        let row = XMLElement(name: "row")
+        row.set("r", String(n + 1))
+        row.set("ht", String(Double(remaining[n]!) * 0.75))
+        row.set("customHeight", "1")
+        body.insert(row, before: body.elems("row").first { (Int($0.attr("r") ?? "") ?? 0) > n + 1 })
+      }
+    }
+  }
+}
+extension XMLElement {
+  fileprivate func addStyle(_ style: CellStyle) throws -> Int {
+    guard let xfs = one("cellXfs"), let fonts = one("fonts"), let fills = one("fills"),
+      xfs.elems("xf").indices.contains(style.source)
+    else { throw bad }
+    let xf = xfs.elems("xf")[style.source].copy() as! XMLElement
+    func append(_ element: XMLElement, to parent: XMLElement) -> String {
+      let n = parent.elems(element.name!).count
+      parent.addChild(element)
+      parent.set("count", String(n + 1))
+      return String(n)
+    }
+    let fo = Int(xf.attr("fontId") ?? "") ?? 0
+    guard fonts.elems("font").indices.contains(fo) else { throw bad }
+    let font = fonts.elems("font")[fo].copy() as! XMLElement
+    for (key, on) in [("b", style.bold), ("i", style.italic)] {
+      font.one(key)?.detach()
+      if on { font.addChild(XMLElement(name: key)) }
+    }
+    if let ink = style.ink {
+      font.one("color")?.detach()
+      let color = XMLElement(name: "color")
+      color.set("rgb", ink)
+      font.addChild(color)
+    }
+    xf.set("fontId", append(font, to: fonts))
+    xf.set("applyFont", "1")
+    if let fill = style.fill {
+      let f = XMLElement(name: "fill")
+      let pattern = XMLElement(name: "patternFill")
+      let color = XMLElement(name: "fgColor")
+      color.set("rgb", fill)
+      pattern.set("patternType", "solid")
+      pattern.addChild(color)
+      f.addChild(pattern)
+      xf.set("fillId", append(f, to: fills))
+      xf.set("applyFill", "1")
+    } else if style.clearFill {
+      xf.set("fillId", "0")
+      xf.set("applyFill", "1")
+    }
+    if let align = style.align {
+      let a = xf.one("alignment") ?? XMLElement(name: "alignment")
+      a.set("horizontal", align)
+      if a.parent == nil { xf.insert(a, before: xf.one("protection")) }
+      xf.set("applyAlignment", "1")
+    }
+    if style.numberChanged {
+      xf.set("numFmtId", style.percent ? "10" : style.decimals ? "2" : "0")
+      xf.set("applyNumberFormat", "1")
+    }
+    return Int(append(xf, to: xfs))!
   }
 }

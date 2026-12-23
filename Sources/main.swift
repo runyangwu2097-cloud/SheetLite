@@ -88,6 +88,13 @@ extension Editor {
       dest = dialog.url
     }
     guard let url = dest else { return false }
+    if url.pathExtension.lowercased() != "xlsx" && (sheet.sized || !sheet.styled.isEmpty) {
+      let alert = NSAlert()
+      alert.messageText = "文本格式无法保存行高、列宽和单元格样式"
+      alert.addButton(withTitle: "取消")
+      alert.addButton(withTitle: "仅保存数据")
+      guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    }
     do {
       let loaded = try book.save(url)
       setBook(loaded, at: index, cell: grid.point)

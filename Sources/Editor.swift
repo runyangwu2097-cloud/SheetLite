@@ -18,6 +18,7 @@ struct Change {
   var index: Int
   var values: [Cell: String]
   var location: Cell
+  var snapshot: Sheet?
 }
 final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   let window = NSWindow(
@@ -125,12 +126,11 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     button("arrow.uturn.backward", "撤销", #selector(undoAction), back)
     button("arrow.uturn.forward", "重做", #selector(redoAction), forward)
     divider()
-    button("scissors", "剪切", #selector(cutCells))
-    button("doc.on.doc", "复制", #selector(copyCells))
-    button("doc.on.clipboard", "粘贴", #selector(pasteCells))
+    button("tablecells", "行列", #selector(popup(_:)), text: true)
+    button("textformat", "格式", #selector(popup(_:)), text: true)
     divider()
-    button("arrow.left.and.right", "减小列宽", #selector(narrow))
-    button("arrow.up.left.and.arrow.down.right", "增大列宽", #selector(widen))
+    button("arrow.up.arrow.down", "排序", #selector(popup(_:)), text: true)
+    button("line.3.horizontal.decrease.circle", "筛选", #selector(popup(_:)), text: true)
     button("sum", "求和", #selector(sum), text: true)
     tabScroll.drawsBackground = false
     tabScroll.hasHorizontalScroller = true
@@ -165,7 +165,8 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     let w = root.bounds.width
     let h = root.bounds.height
     tools.frame = NSMakeRect(12, 8, tools.fittingSize.width, 32)
-    search.frame = NSMakeRect(w - 202, 10, 184, 29)
+    let sw = min(184, w - tools.frame.maxX - 28)
+    search.frame = NSMakeRect(w - sw - 16, 10, sw, 29)
     address.frame = NSMakeRect(4, 55, 90, 21)
     formula.frame = NSMakeRect(142, 55, w - 154, 22)
     scroll.frame = NSMakeRect(0, 83, w, h - 140)
@@ -236,6 +237,14 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     back.isEnabled = !undo.isEmpty
     forward.isEnabled = !redo.isEmpty
     meta.stringValue = book.warning ?? "就绪     \(sheet.height) 行  ×  \(sheet.width) 列"
+    if !sheet.filters.isEmpty {
+      meta.stringValue =
+        "筛选中   "
+        + sheet.filters.keys.sorted().map { Cell.letter($0) + " 包含 " + sheet.filters[$0]! }.joined(
+          separator: "，")
+    } else if !book.xlsx && (sheet.sized || !sheet.styled.isEmpty) {
+      meta.stringValue = "请另存为 XLSX 以保留格式和行列尺寸"
+    }
     meta.textColor = book.warning == nil ? .secondaryLabelColor : .systemOrange
     meta.toolTip = book.warning
     let (rs, cs) = grid.range
@@ -246,7 +255,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
       if count <= 10000 {
         var sum = 0.0
         var n = 0
-        for r in rs {
+        for r in rs where grid.rect(Cell(r, 0)).height > 0 {
           for col in cs {
             if let v = Double(sheet.display(Cell(r, col))) {
               sum += v
@@ -326,6 +335,11 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   }
   func swap(_ action: Change) -> Change {
     index = action.index
+    if let snapshot = action.snapshot {
+      let prev = sheet
+      book.sheets[index] = snapshot
+      return Change(index: index, values: [:], location: action.location, snapshot: prev)
+    }
     var old = [Cell: String]()
     for (c, v) in action.values {
       old[c] = sheet[c]
@@ -366,7 +380,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
       return
     }
     var values = [Cell: String]()
-    for r in rs {
+    for r in rs where grid.rect(Cell(r, 0)).height > 0 {
       for col in cs {
         let c = Cell(r, col)
         if !sheet[c].isEmpty { values[c] = "" }
@@ -380,12 +394,18 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
       error(Problem("一次最多复制 10 万个单元格。"))
       return false
     }
-    let s = rs.map { r in Delimited.join(cs.map { sheet[Cell(r, $0)] }, "\t") }.joined(
+    let s = rs.filter { grid.rect(Cell($0, 0)).height > 0 }.map { r in
+      Delimited.join(cs.map { sheet[Cell(r, $0)] }, "\t")
+    }.joined(
       separator: "\n")
     NSPasteboard.general.clearContents()
     return NSPasteboard.general.setString(s, forType: .string)
   }
   func pasteRange() {
+    guard sheet.filters.isEmpty else {
+      error(Problem("请先清除筛选，避免覆盖隐藏行。"))
+      return
+    }
     guard let s = NSPasteboard.general.string(forType: .string) else { return }
     do {
       let rows = try Delimited.parse(s, "\t")
@@ -471,7 +491,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     let start = grid.point
     var first: Cell?
     guard let rows = try? sheet.materialized() else { return }
-    for (i, row) in rows.enumerated() {
+    for (i, row) in rows.enumerated() where grid.rect(Cell(i, 0)).height > 0 {
       for col in row.indices {
         let c = Cell(i, col)
         if sheet[c].localizedCaseInsensitiveContains(q) {

@@ -10,12 +10,13 @@ func rgb(_ raw: String?) -> NSColor? {
 }
 func paint(
   _ s: String, _ rect: CGRect, _ color: NSColor = .labelColor, _ align: NSTextAlignment = .left,
-  _ bold: Bool = false, _ size: CGFloat = 13
+  _ bold: Bool = false, _ size: CGFloat = 13, _ italic: Bool = false
 ) {
   let p = NSMutableParagraphStyle()
   p.alignment = align
   p.lineBreakMode = .byTruncatingTail
-  let f = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+  var f = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+  if italic { f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
   let h = ceil(f.ascender - f.descender + f.leading)
   let dest = CGRect(
     x: rect.minX + 7, y: floor(rect.midY - h / 2), width: rect.width - 14, height: h + 2)
@@ -43,17 +44,76 @@ final class Grid: Flipped {
   }
   required init?(coder: NSCoder) { fatalError() }
   override var acceptsFirstResponder: Bool { true }
+  var xs: [CGFloat] = [54], ys: [CGFloat] = [27]
+  var headerDrag: Bool?
+  var drag: (row: Bool, i: Int, start: CGFloat, size: CGFloat, current: CGFloat)?
+  var scale: CGFloat { rh / 30 }
   func resize() {
-    let w = max(40, sheet.width + 8, end.col + 6)
-    let h = max(500, sheet.height + 50, end.row + 25)
-    setFrameSize(NSSize(width: left + CGFloat(w) * cw, height: top + CGFloat(h) * rh))
+    let w = min(2048, max(40, sheet.width + 8, end.col + 6))
+    let h = min(200000, max(500, sheet.height + 50, end.row + 25))
+    xs = [left]
+    ys = [top]
+    for i in 0..<w { xs.append(xs.last! + (sheet.widths[i].map { $0 * scale } ?? cw)) }
+    let last = sheet.filters.isEmpty ? 0 : sheet.dataEnd
+    for i in 0..<h {
+      let skip =
+        i > 0 && i < last
+        && sheet.filters.contains {
+          !sheet.display(Cell(i, $0.key)).localizedCaseInsensitiveContains($0.value)
+        }
+      ys.append(ys.last! + (skip ? 0 : sheet.heights[i].map { $0 * scale } ?? rh))
+    }
+    setFrameSize(NSSize(width: xs.last!, height: ys.last!))
     needsDisplay = true
+    window?.invalidateCursorRects(for: self)
   }
   func rect(_ c: Cell) -> CGRect {
-    NSMakeRect(left + CGFloat(c.col) * cw, top + CGFloat(c.row) * rh, cw, rh)
+    func edge(_ a: [CGFloat], _ i: Int, _ d: CGFloat) -> CGFloat {
+      i < a.count ? a[i] : a.last! + CGFloat(i - a.count + 1) * d
+    }
+    let x = edge(xs, c.col, cw)
+    let y = edge(ys, c.row, rh)
+    return NSMakeRect(x, y, edge(xs, c.col + 1, cw) - x, edge(ys, c.row + 1, rh) - y)
   }
   func at(_ p: CGPoint) -> Cell {
-    Cell(max(0, min(199999, Int((p.y - top) / rh))), max(0, min(2047, Int((p.x - left) / cw))))
+    func locate(_ a: [CGFloat], _ pos: CGFloat) -> Int {
+      var lo = 0
+      var hi = a.count
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if a[mid] <= pos { lo = mid + 1 } else { hi = mid }
+      }
+      return max(0, min(a.count - 2, lo - 1))
+    }
+    return Cell(locate(ys, p.y), locate(xs, p.x))
+  }
+  override func resetCursorRects() {
+    let v = visibleRect
+    let a = at(v.origin)
+    let b = at(CGPoint(x: v.maxX, y: v.maxY))
+    for i in a.col...b.col {
+      addCursorRect(NSMakeRect(xs[i + 1] - 4, v.minY, 8, top), cursor: .resizeLeftRight)
+    }
+    for i in a.row...b.row where ys[i + 1] > ys[i] {
+      addCursorRect(NSMakeRect(v.minX, ys[i + 1] - 4, left, 8), cursor: .resizeUpDown)
+    }
+  }
+  override func rightMouseDown(with e: NSEvent) {
+    editor.finish()
+    let p = convert(e.locationInWindow, from: nil)
+    let c = at(p)
+    if p.y < visibleRect.minY + top {
+      if !range.1.contains(c.col) || range.0.lowerBound != 0 {
+        select(Cell(0, c.col), reveal: false)
+      }
+    } else if p.x < visibleRect.minX + left {
+      if !range.0.contains(c.row) || range.1.lowerBound != 0 {
+        select(Cell(c.row, 0), reveal: false)
+      }
+    } else if !range.0.contains(c.row) || !range.1.contains(c.col) {
+      select(c, reveal: false)
+    }
+    NSMenu.popUpContextMenu(editor.menuFor("全部"), with: e, for: self)
   }
   override func draw(_ dirtyRect: NSRect) {
     let v = visibleRect
@@ -63,7 +123,7 @@ final class Grid: Flipped {
     let b = at(CGPoint(x: v.maxX, y: v.maxY))
     let (rs, cs) = range
     let area = rect(point).union(rect(end))
-    for r in a.row...b.row {
+    for r in a.row...b.row where ys[r + 1] > ys[r] {
       for col in a.col...b.col {
         let c = Cell(r, col)
         let f = rect(c)
@@ -77,18 +137,29 @@ final class Grid: Flipped {
         if !original.isEmpty {
           let text = editor.formulaEnabled ? sheet.display(c) : original
           let num = Double(text)
-          let value = style?.decimals == true && num != nil ? String(format: "%.2f", num!) : text
+          let value =
+            style?.percent == true && num != nil
+            ? String(format: "%.2f%%", num! * 100)
+            : style?.decimals == true && num != nil ? String(format: "%.2f", num!) : text
           let ink =
             rgb(style?.ink) ?? (rgb(style?.fill) == nil ? NSColor.labelColor : NSColor.black)
           let alignRight =
             num != nil && !sheet.texts.contains(c) && (editor.formulaEnabled || numeric(text))
-          paint(value, f, ink, alignRight ? .right : .left, style?.bold ?? false, editor.fontSize)
+          let alignment: [String: NSTextAlignment] = [
+            "center": .center, "right": .right, "left": .left,
+          ]
+          NSGraphicsContext.saveGraphicsState()
+          NSBezierPath(rect: f).addClip()
+          paint(
+            value, f, ink, alignment[style?.align ?? ""] ?? (alignRight ? .right : .left),
+            style?.bold ?? false, editor.fontSize, style?.italic ?? false)
+          NSGraphicsContext.restoreGraphicsState()
         }
       }
     }
     let hair = 1 / (window?.backingScaleFactor ?? 1)
     lineColor.setFill()
-    for r in a.row...b.row {
+    for r in a.row...b.row where ys[r + 1] > ys[r] {
       NSMakeRect(v.minX, rect(Cell(r, 0)).maxY - hair, v.width, hair).fill()
     }
     for col in a.col...b.col {
@@ -119,12 +190,15 @@ final class Grid: Flipped {
       NSMakeRect(f.minX, f.maxY - hair, f.width, hair).fill()
       paint(s, f, active ? green : .secondaryLabelColor, .center, true, 12)
     }
-    for r in a.row...b.row {
-      header(String(r + 1), NSMakeRect(v.minX, rect(Cell(r, 0)).minY, left, rh), rs.contains(r))
+    for r in a.row...b.row where ys[r + 1] > ys[r] {
+      header(
+        String(r + 1), NSMakeRect(v.minX, rect(Cell(r, 0)).minY, left, ys[r + 1] - ys[r]),
+        rs.contains(r))
     }
     for col in a.col...b.col {
       header(
-        Cell.letter(col), NSMakeRect(rect(Cell(0, col)).minX, v.minY, cw, top), cs.contains(col))
+        Cell.letter(col) + (sheet.filters[col] == nil ? "" : " ▾"),
+        NSMakeRect(rect(Cell(0, col)).minX, v.minY, xs[col + 1] - xs[col], top), cs.contains(col))
     }
     let corner = NSMakeRect(v.minX, v.minY, left, top)
     NSColor.windowBackgroundColor.setFill()
@@ -137,14 +211,29 @@ final class Grid: Flipped {
     triangle.close()
     NSColor.tertiaryLabelColor.setFill()
     triangle.fill()
+    if let d = drag {
+      green.setFill()
+      if d.row {
+        NSMakeRect(v.minX, ys[d.i] + d.current, v.width, 2).fill()
+      } else {
+        NSMakeRect(xs[d.i] + d.current, v.minY, 2, v.height).fill()
+      }
+    }
   }
   func select(_ c: Cell, extend: Bool = false, reveal: Bool = true) {
-    let next = Cell(min(199999, max(c.row, 0)), min(2047, max(c.col, 0)))
+    var next = Cell(min(199999, max(c.row, 0)), min(2047, max(c.col, 0)))
+    let step = next.row < end.row ? -1 : 1
+    while next.row > 0 && next.row + 1 < ys.count && ys[next.row] == ys[next.row + 1] {
+      next.row += step
+    }
+    next.row = min(199999, next.row)
     if !extend { point = next }
     end = next
     let f = rect(end)
     if f.maxX > bounds.maxX || f.maxY > bounds.maxY { resize() }
-    if reveal { scrollToVisible(NSMakeRect(f.minX - left, f.minY - top, cw + left, rh + top)) }
+    if reveal {
+      scrollToVisible(NSMakeRect(f.minX - left, f.minY - top, f.width + left, f.height + top))
+    }
     needsDisplay = true
     editor.update()
   }
@@ -156,7 +245,21 @@ final class Grid: Flipped {
     if p.x < visibleRect.minX + left || p.y < visibleRect.minY + top {
       let allCols = p.x < visibleRect.minX + left
       let allRows = p.y < visibleRect.minY + top
-      point = Cell(allRows ? 0 : c.row, allCols ? 0 : c.col)
+      if allCols != allRows && editor.book.warning == nil {
+        let n = allCols ? p.y : p.x
+        let edges = allCols ? ys : xs
+        var i = allCols ? c.row : c.col
+        if abs(edges[i] - n) <= 4 { i -= 1 }
+        while i >= 0 && edges[i] == edges[i + 1] { i -= 1 }
+        if i >= 0 && abs(edges[i + 1] - n) <= 4 {
+          let size = edges[i + 1] - edges[i]
+          drag = (allCols, i, n, size, size)
+          return
+        }
+      }
+      if allCols != allRows { headerDrag = allCols }
+      let anchor = e.modifierFlags.contains(.shift) ? point : c
+      point = Cell(allRows ? 0 : anchor.row, allCols ? 0 : anchor.col)
       select(
         Cell(allRows ? max(0, sheet.height - 1) : c.row, allCols ? max(0, sheet.width - 1) : c.col),
         extend: true, reveal: false)
@@ -166,8 +269,29 @@ final class Grid: Flipped {
     if e.clickCount == 2 { editor.edit(nil) }
   }
   override func mouseDragged(with e: NSEvent) {
+    if let d = drag {
+      let p = convert(e.locationInWindow, from: nil)
+      drag?.current = min(
+        (d.row ? 540 : 1800) * scale,
+        max((d.row ? 18 : 36) * scale, d.size + (d.row ? p.y : p.x) - d.start))
+      needsDisplay = true
+      return
+    }
     let c = at(convert(e.locationInWindow, from: nil))
-    if c != end { select(c, extend: true) }
+    if let row = headerDrag {
+      select(
+        row ? Cell(c.row, max(0, sheet.width - 1)) : Cell(max(0, sheet.height - 1), c.col),
+        extend: true, reveal: false)
+    } else if c != end {
+      select(c, extend: true)
+    }
+  }
+  override func mouseUp(with e: NSEvent) {
+    headerDrag = nil
+    guard let d = drag else { return }
+    drag = nil
+    needsDisplay = true
+    if d.current != d.size { editor.dimension(d.row, d.i, d.current / scale) }
   }
   override func keyDown(with e: NSEvent) {
     let shift = e.modifierFlags.contains(.shift)
