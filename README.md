@@ -35,13 +35,22 @@ The build produces an ad hoc signed app and ZIP for local use. Python is only ne
 
 ## 中文使用说明
 
-在「文件」菜单打开 CSV 或 XLSX。双击单元格或选中后直接输入，回车提交，Esc 取消。按 ⌘Z 撤销，按 ⇧⌘Z 重做。底部标签可切换工作表。建议先用示例文件体验，含图表、合并单元格或复杂公式的工作簿可能只读。
+在「文件」菜单打开 CSV 或 XLSX。双击单元格或选中后直接输入，回车提交，Esc 取消。按 ⌘Z 撤销，按 ⇧⌘Z 重做。底部标签可切换工作表。建议先用示例文件体验，含图表、复杂窗格或复杂公式的工作簿可能只读。
 
 [设计方案](docs/proposal.md) · [自测记录](docs/test-report.md) · [深色界面](docs/screenshots/dark.png)
 
 ## License
 
 [MIT](LICENSE). Includes [ZIPFoundation](https://github.com/weichsel/ZIPFoundation) under its [MIT license](ZIPFoundation-LICENSE.txt).
+
+## SheetLite 0.3.0
+
+Use the Layout menu (布局) to freeze the first row or column, merge and split cells, wrap text and set borders. Press ⇧⌘F to replace text in visible rows. Formula cells are skipped. Save to XLSX for persistent layout.
+
+- 工具栏「布局」和右键子菜单支持冻结首行、首列、两者同时冻结及取消冻结。
+- 选择连续区域，使用「合并单元格」或「合并居中」。仅左上角可以有值。选中合并区域后可拆分。插删和排序若会切开合并区域，请先拆分。
+- 自动换行会适配未手动指定高度的单行单元格。可选全部边框、外侧边框、下边框或无边框。边框统一显示为细实线。
+- 按 ⇧⌘F 打开替换栏，在右上角输入查找词，在下方输入替换文本。可按单元格或批量替换，不区分大小写，留空可删除匹配文本。范围为当前工作表可见行，跳过公式。⌘Z 可撤销整次替换。
 
 ## SheetLite 0.2.0
 

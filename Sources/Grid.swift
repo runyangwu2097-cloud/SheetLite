@@ -10,13 +10,27 @@ func rgb(_ raw: String?) -> NSColor? {
 }
 func paint(
   _ s: String, _ rect: CGRect, _ color: NSColor = .labelColor, _ align: NSTextAlignment = .left,
-  _ bold: Bool = false, _ size: CGFloat = 13, _ italic: Bool = false
+  _ bold: Bool = false, _ size: CGFloat = 13, _ italic: Bool = false, _ wrap: Bool = false
 ) {
   let p = NSMutableParagraphStyle()
   p.alignment = align
   p.lineBreakMode = .byTruncatingTail
   var f = NSFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
   if italic { f = NSFontManager.shared.convert(f, toHaveTrait: .italicFontMask) }
+  if wrap {
+    p.lineBreakMode = .byWordWrapping
+    let attr: [NSAttributedString.Key: Any] = [
+      .font: f, .foregroundColor: color, .paragraphStyle: p,
+    ]
+    let text = String(s.prefix(4096)) as NSString
+    let target = rect.insetBy(dx: 7, dy: 3)
+    let size = text.boundingRect(
+      with: target.size, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attr)
+    text.draw(
+      with: target.offsetBy(dx: 0, dy: max(0, floor((target.height - size.height) / 2))),
+      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attr)
+    return
+  }
   let h = ceil(f.ascender - f.descender + f.leading)
   let dest = CGRect(
     x: rect.minX + 7, y: floor(rect.midY - h / 2), width: rect.width - 14, height: h + 2)
@@ -49,11 +63,27 @@ final class Grid: Flipped {
   var drag: (row: Bool, i: Int, start: CGFloat, size: CGFloat, current: CGFloat)?
   var scale: CGFloat { rh / 30 }
   func resize() {
-    let w = min(2048, max(40, sheet.width + 8, end.col + 6))
-    let h = min(200000, max(500, sheet.height + 50, end.row + 25))
+    let w = min(
+      2048, max(40, sheet.width + 8, end.col + 6, (sheet.merges.values.map(\.col).max() ?? 0) + 6))
+    let h = min(
+      200000,
+      max(500, sheet.height + 50, end.row + 25, (sheet.merges.values.map(\.row).max() ?? 0) + 25))
     xs = [left]
     ys = [top]
     for i in 0..<w { xs.append(xs.last! + (sheet.widths[i].map { $0 * scale } ?? cw)) }
+    var fitted = [Int: CGFloat]()
+    for (c, style) in sheet.styles
+    where style.wrap && sheet.heights[c.row] == nil && sheet.anchor(c) == c {
+      let last = sheet.merges[c] ?? c
+      guard last.row == c.row, last.col + 1 < xs.count else { continue }
+      let width = max(1, xs[last.col + 1] - xs[c.col] - 14)
+      let font = NSFont.systemFont(
+        ofSize: editor.fontSize, weight: style.bold ? .semibold : .regular)
+      let size = (String(sheet.display(c).prefix(4096)) as NSString).boundingRect(
+        with: NSSize(width: width, height: 540 * scale),
+        options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+      fitted[c.row] = max(fitted[c.row] ?? rh, min(540 * scale, ceil(size.height) + 10))
+    }
     let last = sheet.filters.isEmpty ? 0 : sheet.dataEnd
     for i in 0..<h {
       let skip =
@@ -61,7 +91,7 @@ final class Grid: Flipped {
         && sheet.filters.contains {
           !sheet.display(Cell(i, $0.key)).localizedCaseInsensitiveContains($0.value)
         }
-      ys.append(ys.last! + (skip ? 0 : sheet.heights[i].map { $0 * scale } ?? rh))
+      ys.append(ys.last! + (skip ? 0 : sheet.heights[i].map { $0 * scale } ?? fitted[i] ?? rh))
     }
     setFrameSize(NSSize(width: xs.last!, height: ys.last!))
     needsDisplay = true
@@ -75,7 +105,25 @@ final class Grid: Flipped {
     let y = edge(ys, c.row, rh)
     return NSMakeRect(x, y, edge(xs, c.col + 1, cw) - x, edge(ys, c.row + 1, rh) - y)
   }
-  func at(_ p: CGPoint) -> Cell {
+  var pinnedWidth: CGFloat { sheet.frozenCol && xs.count > 1 ? xs[1] - left : 0 }
+  var pinnedHeight: CGFloat { sheet.frozenRow && ys.count > 1 ? ys[1] - top : 0 }
+  func translated(_ p: CGPoint) -> CGPoint {
+    let v = visibleRect
+    return CGPoint(
+      x: p.x < v.minX + left + pinnedWidth && sheet.frozenCol ? p.x - v.minX : p.x,
+      y: p.y < v.minY + top + pinnedHeight && sheet.frozenRow ? p.y - v.minY : p.y)
+  }
+  func at(_ p: CGPoint) -> Cell { locateCell(translated(p)) }
+  func block(_ cell: Cell) -> CGRect {
+    let c = sheet.anchor(cell)
+    return rect(c).union(rect(sheet.merges[c] ?? c))
+  }
+  func editorRect(_ c: Cell) -> CGRect {
+    block(c).offsetBy(
+      dx: c.col == 0 && sheet.frozenCol ? visibleRect.minX : 0,
+      dy: c.row == 0 && sheet.frozenRow ? visibleRect.minY : 0)
+  }
+  func locateCell(_ p: CGPoint) -> Cell {
     func locate(_ a: [CGFloat], _ pos: CGFloat) -> Int {
       var lo = 0
       var hi = a.count
@@ -89,12 +137,20 @@ final class Grid: Flipped {
   }
   override func resetCursorRects() {
     let v = visibleRect
-    let a = at(v.origin)
-    let b = at(CGPoint(x: v.maxX, y: v.maxY))
-    for i in a.col...b.col {
+    let a = locateCell(v.origin)
+    let b = locateCell(CGPoint(x: v.maxX, y: v.maxY))
+    if pinnedWidth > 0 {
+      addCursorRect(
+        NSMakeRect(v.minX + left + pinnedWidth - 4, v.minY, 8, top), cursor: .resizeLeftRight)
+    }
+    if pinnedHeight > 0 {
+      addCursorRect(
+        NSMakeRect(v.minX, v.minY + top + pinnedHeight - 4, left, 8), cursor: .resizeUpDown)
+    }
+    for i in a.col...b.col where xs[i + 1] > v.minX + left + pinnedWidth {
       addCursorRect(NSMakeRect(xs[i + 1] - 4, v.minY, 8, top), cursor: .resizeLeftRight)
     }
-    for i in a.row...b.row where ys[i + 1] > ys[i] {
+    for i in a.row...b.row where ys[i + 1] > ys[i] && ys[i + 1] > v.minY + top + pinnedHeight {
       addCursorRect(NSMakeRect(v.minX, ys[i + 1] - 4, left, 8), cursor: .resizeUpDown)
     }
   }
@@ -117,21 +173,68 @@ final class Grid: Flipped {
   }
   override func draw(_ dirtyRect: NSRect) {
     let v = visibleRect
+    let x = v.minX + left + pinnedWidth
+    let y = v.minY + top + pinnedHeight
+    func pane(_ clip: CGRect, _ dx: CGFloat, _ dy: CGFloat) {
+      let region = clip.intersection(dirtyRect)
+      guard !region.isEmpty else { return }
+      NSGraphicsContext.saveGraphicsState()
+      NSBezierPath(rect: region).addClip()
+      let move = NSAffineTransform()
+      move.translateX(by: dx, yBy: dy)
+      move.concat()
+      drawPane(v.offsetBy(dx: -dx, dy: -dy), region.offsetBy(dx: -dx, dy: -dy))
+      NSGraphicsContext.restoreGraphicsState()
+    }
+    let splitX = sheet.frozenCol ? min(x, v.maxX) : v.minX
+    let splitY = sheet.frozenRow ? min(y, v.maxY) : v.minY
+    pane(CGRect(x: splitX, y: splitY, width: v.maxX - splitX, height: v.maxY - splitY), 0, 0)
+    if sheet.frozenRow {
+      pane(CGRect(x: splitX, y: v.minY, width: v.maxX - splitX, height: splitY - v.minY), 0, v.minY)
+    }
+    if sheet.frozenCol {
+      pane(CGRect(x: v.minX, y: splitY, width: splitX - v.minX, height: v.maxY - splitY), v.minX, 0)
+    }
+    if sheet.frozenCol && sheet.frozenRow {
+      pane(
+        CGRect(x: v.minX, y: v.minY, width: splitX - v.minX, height: splitY - v.minY), v.minX,
+        v.minY)
+    }
+    green.withAlphaComponent(0.65).setFill()
+    if sheet.frozenCol { NSMakeRect(x - 1, v.minY, 1, v.height).fill() }
+    if sheet.frozenRow { NSMakeRect(v.minX, y - 1, v.width, 1).fill() }
+  }
+  func drawPane(_ v: CGRect, _ dirtyRect: CGRect) {
     NSColor.textBackgroundColor.setFill()
     dirtyRect.fill()
-    let a = at(v.origin)
-    let b = at(CGPoint(x: v.maxX, y: v.maxY))
+    let a = locateCell(v.origin)
+    let b = locateCell(CGPoint(x: v.maxX, y: v.maxY))
     let (rs, cs) = range
-    let area = rect(point).union(rect(end))
+    let area = block(point).union(block(end))
+    var rendered = Set<Cell>()
+    let hair = 1 / (window?.backingScaleFactor ?? 1)
+    var strokes = [CGRect]()
     for r in a.row...b.row where ys[r + 1] > ys[r] {
       for col in a.col...b.col {
-        let c = Cell(r, col)
-        let f = rect(c)
+        let c = sheet.anchor(Cell(r, col))
+        guard rendered.insert(c).inserted else { continue }
+        let f = block(c)
         if !dirtyRect.intersects(f) { continue }
         let style = sheet.styles[c]
         if let fill = rgb(style?.fill) {
           fill.setFill()
           f.fill()
+        }
+        lineColor.setFill()
+        NSMakeRect(f.minX, f.maxY - hair, f.width, hair).fill()
+        NSMakeRect(f.maxX - hair, f.minY, hair, f.height).fill()
+        for edge in style?.edges ?? [] {
+          switch edge {
+          case "left": strokes.append(NSMakeRect(f.minX, f.minY, 1, f.height))
+          case "right": strokes.append(NSMakeRect(f.maxX - 1, f.minY, 1, f.height))
+          case "top": strokes.append(NSMakeRect(f.minX, f.minY, f.width, 1))
+          default: strokes.append(NSMakeRect(f.minX, f.maxY - 1, f.width, 1))
+          }
         }
         let original = sheet[c]
         if !original.isEmpty {
@@ -152,19 +255,13 @@ final class Grid: Flipped {
           NSBezierPath(rect: f).addClip()
           paint(
             value, f, ink, alignment[style?.align ?? ""] ?? (alignRight ? .right : .left),
-            style?.bold ?? false, editor.fontSize, style?.italic ?? false)
+            style?.bold ?? false, editor.fontSize, style?.italic ?? false, style?.wrap ?? false)
           NSGraphicsContext.restoreGraphicsState()
         }
       }
     }
-    let hair = 1 / (window?.backingScaleFactor ?? 1)
-    lineColor.setFill()
-    for r in a.row...b.row where ys[r + 1] > ys[r] {
-      NSMakeRect(v.minX, rect(Cell(r, 0)).maxY - hair, v.width, hair).fill()
-    }
-    for col in a.col...b.col {
-      NSMakeRect(rect(Cell(0, col)).maxX - hair, v.minY, hair, v.height).fill()
-    }
+    NSColor.labelColor.withAlphaComponent(0.8).setFill()
+    for stroke in strokes { stroke.fill() }
     green.withAlphaComponent(0.09).setFill()
     area.fill()
     NSColor.textBackgroundColor.setStroke()
@@ -214,9 +311,13 @@ final class Grid: Flipped {
     if let d = drag {
       green.setFill()
       if d.row {
-        NSMakeRect(v.minX, ys[d.i] + d.current, v.width, 2).fill()
+        NSMakeRect(
+          v.minX, ys[d.i] + d.current + (d.i == 0 && sheet.frozenRow ? v.minY : 0), v.width, 2
+        ).fill()
       } else {
-        NSMakeRect(xs[d.i] + d.current, v.minY, 2, v.height).fill()
+        NSMakeRect(
+          xs[d.i] + d.current + (d.i == 0 && sheet.frozenCol ? v.minX : 0), v.minY, 2, v.height
+        ).fill()
       }
     }
   }
@@ -227,12 +328,22 @@ final class Grid: Flipped {
       next.row += step
     }
     next.row = min(199999, next.row)
-    if !extend { point = next }
+    if !extend {
+      next = sheet.anchor(next)
+      point = next
+    }
     end = next
     let f = rect(end)
     if f.maxX > bounds.maxX || f.maxY > bounds.maxY { resize() }
     if reveal {
-      scrollToVisible(NSMakeRect(f.minX - left, f.minY - top, f.width + left, f.height + top))
+      let v = visibleRect
+      let dx = left + pinnedWidth
+      let dy = top + pinnedHeight
+      let x =
+        sheet.frozenCol && next.col == 0 ? v.minX : max(f.maxX - v.width, min(v.minX, f.minX - dx))
+      let y =
+        sheet.frozenRow && next.row == 0 ? v.minY : max(f.maxY - v.height, min(v.minY, f.minY - dy))
+      if x != v.minX || y != v.minY { scroll(NSPoint(x: max(0, x), y: max(0, y))) }
     }
     needsDisplay = true
     editor.update()
@@ -246,14 +357,19 @@ final class Grid: Flipped {
       let allCols = p.x < visibleRect.minX + left
       let allRows = p.y < visibleRect.minY + top
       if allCols != allRows && editor.book.warning == nil {
-        let n = allCols ? p.y : p.x
+        let n =
+          allCols
+          ? (abs(p.y - visibleRect.minY - top - pinnedHeight) <= 4 && sheet.frozenRow
+            ? p.y - visibleRect.minY : translated(p).y)
+          : (abs(p.x - visibleRect.minX - left - pinnedWidth) <= 4 && sheet.frozenCol
+            ? p.x - visibleRect.minX : translated(p).x)
         let edges = allCols ? ys : xs
         var i = allCols ? c.row : c.col
         if abs(edges[i] - n) <= 4 { i -= 1 }
         while i >= 0 && edges[i] == edges[i + 1] { i -= 1 }
         if i >= 0 && abs(edges[i + 1] - n) <= 4 {
           let size = edges[i + 1] - edges[i]
-          drag = (allCols, i, n, size, size)
+          drag = (allCols, i, allCols ? p.y : p.x, size, size)
           return
         }
       }
@@ -296,12 +412,13 @@ final class Grid: Flipped {
   override func keyDown(with e: NSEvent) {
     let shift = e.modifierFlags.contains(.shift)
     let c = shift ? end : point
+    let last = sheet.merges[c] ?? c
     switch e.keyCode {
     case 123: select(Cell(c.row, c.col - 1), extend: shift)
-    case 124: select(Cell(c.row, c.col + 1), extend: shift)
-    case 125: select(Cell(c.row + 1, c.col), extend: shift)
+    case 124: select(Cell(c.row, last.col + 1), extend: shift)
+    case 125: select(Cell(last.row + 1, c.col), extend: shift)
     case 126: select(Cell(c.row - 1, c.col), extend: shift)
-    case 48: select(Cell(point.row, point.col + (shift ? -1 : 1)))
+    case 48: select(Cell(point.row, shift ? point.col - 1 : last.col + 1))
     case 36, 76, 120: editor.edit(nil)
     case 51, 117: editor.erase()
     case 53: select(point)

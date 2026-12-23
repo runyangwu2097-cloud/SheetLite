@@ -25,3 +25,16 @@ Release 构建、签名及解压校验通过。scripts/test 和 scripts/ui-test 
 - 尚未在 WPS 或 Excel 内核验，也未进行大文件压力测试。
 
 ![表格操作后的实际窗口](screenshots/tools.png)
+
+## 0.3.0 回归
+
+执行 scripts/build、scripts/test、scripts/ui-test 和 python3 Tests/release_test.py。最终版本 AppKit 测试程序连续三次通过。安装副本签名验证通过，启动后确认窗口显示交付跟踪示例。
+
+- 同时横向和纵向滚动，校验冻结区左上角、首行和首列命中位置，查看 820 × 480 深色窗口及浅色窗口截图。
+- 合并居中 B51:H51，点击 G51 定位 B51，拆分并撤销。在区域前插行，确认合并范围移动。
+- 验证换行自动增高、全部和外侧边框、下边框，以及清除边框、取消冻结、关闭换行和拆分后的文件。
+- 单格替换及全部替换、撤销重做、跳过公式、CSV 替换撤销。openpyxl 独立回读确认 16 格已替换，公式完整，并核验冻结、合并、边框及换行。
+- 首轮 UI 自动化曾有一次编辑后撤销断言失败，增加诊断后重复运行未复现，原因尚未确定。未在真实 WPS 或 Excel 中测试互操作性。
+
+![浅色布局](screenshots/layout.png)
+![双向滚动和替换栏](screenshots/pinned.png)

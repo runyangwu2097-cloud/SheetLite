@@ -88,9 +88,9 @@ extension Editor {
       dest = dialog.url
     }
     guard let url = dest else { return false }
-    if url.pathExtension.lowercased() != "xlsx" && (sheet.sized || !sheet.styled.isEmpty) {
+    if url.pathExtension.lowercased() != "xlsx" && sheet.hasLayout {
       let alert = NSAlert()
-      alert.messageText = "文本格式无法保存行高、列宽和单元格样式"
+      alert.messageText = "文本格式无法保存合并、冻结、尺寸和格式"
       alert.addButton(withTitle: "取消")
       alert.addButton(withTitle: "仅保存数据")
       guard alert.runModal() == .alertSecondButtonReturn else { return false }
@@ -169,6 +169,7 @@ final class App: NSObject, NSApplicationDelegate {
     edit.addItem(.separator())
     command(edit, "查找", #selector(Editor.find), "f", editor)
     command(edit, "查找下一个", #selector(Editor.findNext), "g", editor)
+    command(edit, "查找和替换…", #selector(Editor.showReplace), "F", editor)
     let windows = menu("窗口")
     NSApp.windowsMenu = windows
     command(windows, "最小化", #selector(NSWindow.performMiniaturize(_:)), "m")

@@ -38,5 +38,29 @@ for c in s[14]:c.fill=PatternFill('solid',fgColor='DBF2EA');c.font=Font(bold=Tru
 w.create_sheet('使用说明')['A1']='SheetLite 示例'
 w.worksheets[1]['A2']='请在采购明细表修改数量，小计与合计会自动更新。'
 w.save(p/'sample.xlsx')
-s.merge_cells('A16:B16');w.save(p/'readonly.xlsx')
+s.merge_cells('A16:B16');s.protection.sheet=True;w.save(p/'readonly.xlsx')
 (p/'sample.csv').write_bytes('编号,品名,备注\r\n00123,"键盘,鼠标","第一行\r\n第二行"\r\n00007,测试,"a""b"\r\n'.encode('utf-8-sig'))
+
+# Long enough to exercise both scroll axes without touching user workbooks.
+demo = ox.Workbook()
+d = demo.active
+d.title = "交付跟踪"
+d.append(["订单编号", "商品名称", "品类", "单价", "件数", "金额", "进度", "配送说明", "目的地", "批次", "仓库", "复核"])
+for i in range(48):
+    row = i + 2
+    src = i % 12 + 2
+    d.append([f"SL-{1001+i}", s[f"B{src}"].value, s[f"C{src}"].value, s[f"D{src}"].value,
+              s[f"E{src}"].value, f"=D{row}*E{row}", ["待发货","已签收","运输中"][i%3],
+              "送达前请提前联系，易碎品请单独包装。" if i%4==0 else "工作日配送",
+              ["上海","杭州","苏州","南京"][i%4], f"Q{1+i//12}", "华东", "已核对"])
+    for col in "DF":
+        d[f"{col}{row}"].number_format="0.00"
+for c in d[1]:
+    c.fill=PatternFill("solid",fgColor="147D64")
+    c.font=Font(bold=True,color="FFFFFF")
+for col, width in zip("ABCDEFGHIJKL",[17,20,17,12,11,14,15,31,14,12,13,14]):
+    d.column_dimensions[col].width=width
+d.row_dimensions[1].height=27
+d["B51"]="交付备注"
+demo.create_sheet("使用说明")["A1"]="在布局菜单切换冻结、合并、换行和边框。"
+demo.save(p/"layout-base.xlsx")

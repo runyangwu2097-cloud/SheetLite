@@ -68,11 +68,17 @@ extension Sheet {
     s.widths = widths
     s.heights = heights
     s.styled = styled
+    s.frozenRow = frozenRow
+    s.frozenCol = frozenCol
+    s.paneChanged = paneChanged
+    s.merges = merges
+    s.owners = owners
+    s.mergeChanged = mergeChanged
     s.sized = sized
     s.filters = filters
     return s
   }
-  var modified: Bool { !axes.isEmpty || sized || !styled.isEmpty }
+  var modified: Bool { !axes.isEmpty || hasLayout }
   var dataEnd: Int {
     var n = height
     let summaries = Set(
@@ -109,6 +115,21 @@ extension Sheet {
     guard a.start + max(0, a.delta) <= limit, size + max(0, a.delta) <= limit, a.start >= 0,
       a.start < limit
     else { throw Problem("行列超出范围。") }
+    if !merges.isEmpty {
+      let original = merges
+      merges = [:]
+      owners = [:]
+      for (first, last) in original {
+        let overlap = !a.order.isEmpty && (first.row...last.row).contains { a.order[$0] != nil }
+        guard !overlap, let start = a.move(first), let end = a.move(last),
+          end.row - start.row == last.row - first.row, end.col - start.col == last.col - first.col
+        else {
+          throw Problem("操作涉及合并区域 " + first.name + ":" + last.name + "，请先拆分该区域。")
+        }
+        try register(start, end)
+      }
+      if original != merges { mergeChanged = true }
+    }
     if a.delta < 0 && a.start >= size { return }
     var result = rows
     if a.row {

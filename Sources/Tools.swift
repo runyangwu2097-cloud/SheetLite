@@ -44,6 +44,13 @@ extension Editor {
     let col = grid.point.col
     let groups = [
       ("行列", ["上方插入行", "下方插入行", "左侧插入列", "右侧插入列", "-", "删除选中行", "删除选中列"]),
+      (
+        "布局",
+        [
+          "冻结首行", "冻结首列", "冻结首行和首列", "取消冻结", "-", "合并单元格", "合并居中", "拆分单元格", "-", "自动换行", "全部边框",
+          "外侧边框", "下边框", "无边框",
+        ]
+      ),
       ("排序", ["升序", "降序", "-", "升序（含首行）", "降序（含首行）"]),
       ("筛选", ["按内容筛选…", "仅显示包含当前值的行", "清除此列筛选", "清除全部筛选"]),
       (
@@ -81,7 +88,11 @@ extension Editor {
         if title == "清除此列筛选" { item.isEnabled = sheet.filters[col] != nil }
         if title == "仅显示包含当前值的行" { item.isEnabled = !sheet[grid.point].isEmpty }
         let st = sheet.styles[grid.point]
-        if (title == "加粗" && st?.bold == true) || (title == "斜体" && st?.italic == true)
+        if (title == "自动换行" && st?.wrap == true)
+          || (title == "冻结首行" && sheet.frozenRow && !sheet.frozenCol)
+          || (title == "冻结首列" && sheet.frozenCol && !sheet.frozenRow)
+          || (title == "冻结首行和首列" && sheet.frozenCol && sheet.frozenRow)
+          || (title == "加粗" && st?.bold == true) || (title == "斜体" && st?.italic == true)
           || (title == "居中" && st?.align == "center") || (title == "两位小数" && st?.decimals == true)
           || (title == "百分比" && st?.percent == true)
         {
@@ -103,6 +114,47 @@ extension Editor {
     let (rs, cs) = grid.range
     let c = grid.point
     switch title {
+    case "冻结首行", "冻结首列", "冻结首行和首列", "取消冻结":
+      mutate { s in
+        s.frozenRow = title.contains("首行")
+        s.frozenCol = title.contains("首列")
+        s.paneChanged = true
+      }
+      grid.select(c)
+    case "合并单元格", "合并居中":
+      let first = Cell(rs.lowerBound, cs.lowerBound)
+      let last = Cell(rs.upperBound, cs.upperBound)
+      mutate { s in
+        guard s.filters.isEmpty else { throw Problem("请先清除筛选。") }
+        try s.register(first, last)
+        for r in rs {
+          for k in cs {
+            let key = Cell(r, k)
+            if key != first && !s[key].isEmpty {
+              throw Problem("合并会丢失 " + key.name + " 的内容。请先移走左上角以外的数据。")
+            }
+          }
+        }
+        if title == "合并居中" {
+          s.styles[first, default: CellStyle()].align = "center"
+          s.styled.insert(first)
+        }
+        s.mergeChanged = true
+      }
+      if sheet.merges[first] == last { grid.select(first) }
+    case "拆分单元格":
+      let targets = sheet.owners.filter { rs.contains($0.key.row) && cs.contains($0.key.col) }
+        .values
+      let keys = Set(targets)
+      guard !keys.isEmpty else {
+        NSSound.beep()
+        return
+      }
+      mutate { s in
+        s.owners = s.owners.filter { !keys.contains($0.value) }
+        for key in keys { s.merges[key] = nil }
+        s.mergeChanged = true
+      }
     case "按内容筛选…":
       let a = NSAlert()
       let f = NSTextField(frame: NSMakeRect(0, 0, 300, 26))
@@ -149,8 +201,22 @@ extension Editor {
         for r in rs where grid.rect(Cell(r, 0)).height > 0 {
           for col in cs {
             let k = Cell(r, col)
+            if s.anchor(k) != k { continue }
             var st = s.styles[k] ?? CellStyle()
             switch title {
+            case "自动换行": st.wrap = !base.wrap
+            case "全部边框", "外侧边框", "下边框", "无边框":
+              st.borderChanged = true
+              st.edges = []
+              let last = s.merges[k] ?? k
+              if title == "全部边框" { st.edges = ["top", "bottom", "left", "right"] }
+              if title == "下边框" { st.edges = ["bottom"] }
+              if title == "外侧边框" {
+                if r == rs.lowerBound { st.edges.insert("top") }
+                if last.row >= rs.upperBound { st.edges.insert("bottom") }
+                if col == cs.lowerBound { st.edges.insert("left") }
+                if last.col >= cs.upperBound { st.edges.insert("right") }
+              }
             case "加粗": st.bold = !base.bold
             case "斜体": st.italic = !base.italic
             case "左对齐", "居中", "右对齐":

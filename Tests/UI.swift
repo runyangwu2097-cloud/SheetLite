@@ -45,6 +45,11 @@ func runUI(_ e: Editor) {
       text.doCommand(by: #selector(NSResponder.insertNewline(_:)))
       require(e.sheet[c] == v && e.book.dirty, "edit")
       e.undoAction()
+      if e.book.dirty {
+        print(
+          ext, e.sheet.changes, e.sheet.modified, e.sheet.paneChanged, e.sheet.mergeChanged,
+          e.undo.count, e.redo.count)
+      }
       require(!e.book.dirty, "undo")
       e.redoAction()
       require(e.sheet[c] == v, "redo")
@@ -148,6 +153,96 @@ func runUI(_ e: Editor) {
     e.performTool("百分比")
     _ = try e.book.save(dir.appendingPathComponent("percent.xlsx"))
     print("table tools OK")
+    e.setBook(try Book(url: dir.appendingPathComponent("layout-base.xlsx")))
+    func tool(_ name: String) {
+      let menu = e.menuFor("布局")
+      e.runTool(menu.item(withTitle: name)!)
+    }
+    func choose(_ a: String, _ b: String? = nil) {
+      e.grid.select(Cell(a)!)
+      if let b { e.grid.select(Cell(b)!, extend: true, reveal: false) }
+    }
+    tool("冻结首行")
+    require(e.sheet.frozenRow && !e.sheet.frozenCol, "row")
+    tool("冻结首列")
+    require(!e.sheet.frozenRow && e.sheet.frozenCol, "col")
+    tool("取消冻结")
+    require(!e.sheet.frozenRow && !e.sheet.frozenCol, "unfreeze")
+    tool("冻结首行和首列")
+    choose("B51", "H51")
+    tool("合并居中")
+    choose("G51")
+    require(e.grid.point == Cell("B51")!, "merge anchor")
+    tool("拆分单元格")
+    require(e.sheet.merges.isEmpty, "split")
+    e.undoAction()
+    require(e.sheet.merges.count == 1, "undo split")
+    choose("H2", "H49")
+    tool("自动换行")
+    require(e.grid.rect(Cell(1, 7)).height > 30, "auto height")
+    choose("D2", "F4")
+    tool("全部边框")
+    choose("G2", "G4")
+    tool("外侧边框")
+    choose("B51")
+    tool("下边框")
+    choose("G2")
+    e.showReplace()
+    e.search.stringValue = "待发货"
+    e.replacement.stringValue = "待出库"
+    e.replaceOne()
+    require(e.sheet[Cell(1, 6)] == "待出库", "replace")
+    e.replaceAll()
+    require(e.sheet[Cell(4, 6)] == "待出库", "all")
+    e.undoAction()
+    require(e.sheet[Cell(4, 6)] == "待发货", "undo all")
+    e.redoAction()
+    e.search.stringValue = "D2"
+    e.replacement.stringValue = "ZZ"
+    e.replaceAll()
+    require(e.sheet[Cell(1, 5)] == "=D2*E2", "formula safe")
+    e.closeReplace()
+    let result = try e.book.save(dir.appendingPathComponent("layout.xlsx"))
+    e.setBook(result)
+    require(e.sheet.merges.count == 1 && e.sheet.frozenCol && e.sheet.frozenRow, "reopen")
+    choose("B2")
+    e.performTool("上方插入行")
+    require(e.sheet.merges[Cell("B52")!] == Cell("H52")!, "move merge")
+    e.undoAction()
+    choose("H2")
+    try snap("layout")
+    e.window.setContentSize(NSMakeSize(820, 480))
+    e.layout()
+    e.window.appearance = NSAppearance(named: .darkAqua)
+    e.showReplace()
+    e.search.stringValue = "待出库"
+    e.replacement.stringValue = "已发货"
+    e.grid.scroll(NSPoint(x: 265, y: 320))
+    let v = e.grid.visibleRect
+    require(v.origin.x > 0 && v.origin.y > 0, "scroll")
+    let pos = NSPoint(x: v.minX + 84, y: v.minY + 40)
+    require(e.grid.at(pos) == Cell(0, 0), "pinned corner")
+    require(e.grid.at(NSPoint(x: v.minX + 250, y: pos.y)).row == 0, "pinned top")
+    require(e.grid.at(NSPoint(x: pos.x, y: v.minY + 160)).col == 0, "pinned left")
+    try snap("pinned")
+    e.closeReplace()
+    choose("B51")
+    try snap("merged")
+    tool("拆分单元格")
+    tool("取消冻结")
+    choose("D2", "F4")
+    tool("无边框")
+    choose("H2")
+    tool("自动换行")
+    _ = try e.book.save(dir.appendingPathComponent("split.xlsx"))
+    e.setBook(try Book(url: dir.appendingPathComponent("sample.csv")))
+    e.search.stringValue = "测试"
+    e.replacement.stringValue = "测试完成"
+    e.replaceAll()
+    require(e.sheet[Cell(2, 1)] == "测试完成", "csv replace")
+    e.undoAction()
+    require(!e.book.dirty, "csv replace undo")
+    print("layout, frozen hit tests, replace OK")
     exit(0)
   } catch {
     print(error)

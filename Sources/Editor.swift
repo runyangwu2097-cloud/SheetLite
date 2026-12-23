@@ -31,6 +31,8 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   let tabs = NSStackView(), stat = NSTextField(labelWithString: ""),
     meta = NSTextField(labelWithString: "")
   let zoom = NSPopUpButton(), tools = NSStackView(), badge = NSTextField(labelWithString: "")
+  let replaceBar = NSStackView(), replacement = NSTextField(),
+    findStatus = NSTextField(labelWithString: "")
   var book = Book(), index = 0
   var sheet: Sheet { book.sheets[index] }
   var formulaEnabled: Bool { book.xlsx || book.url == nil }
@@ -108,7 +110,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
       button.contentTintColor = .labelColor
       button.toolTip = title
       button.setAccessibilityLabel(title)
-      button.widthAnchor.constraint(equalToConstant: text ? 66 : 30).isActive = true
+      button.widthAnchor.constraint(equalToConstant: text ? 60 : 28).isActive = true
       button.heightAnchor.constraint(equalToConstant: 29).isActive = true
       tools.addArrangedSubview(button)
     }
@@ -131,7 +133,10 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     divider()
     button("arrow.up.arrow.down", "排序", #selector(popup(_:)), text: true)
     button("line.3.horizontal.decrease.circle", "筛选", #selector(popup(_:)), text: true)
-    button("sum", "求和", #selector(sum), text: true)
+    button("rectangle.split.3x3", "布局", #selector(popup(_:)), text: true)
+    button("sum", "求和", #selector(sum))
+    button("arrow.left.arrow.right", "替换", #selector(showReplace), text: true)
+    setupReplace()
     tabScroll.drawsBackground = false
     tabScroll.hasHorizontalScroller = true
     tabScroll.scrollerStyle = .overlay
@@ -159,7 +164,11 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     layout()
     setBook(book)
   }
-  @objc func scrolled() { grid.needsDisplay = true }
+  @objc func scrolled() {
+    grid.needsDisplay = true
+    window.invalidateCursorRects(for: grid)
+    if let c = editing, field.superview != nil { field.setFrameOrigin(grid.editorRect(c).origin) }
+  }
   func windowDidResize(_ notification: Notification) { layout() }
   func layout() {
     let w = root.bounds.width
@@ -169,7 +178,9 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     search.frame = NSMakeRect(w - sw - 16, 10, sw, 29)
     address.frame = NSMakeRect(4, 55, 90, 21)
     formula.frame = NSMakeRect(142, 55, w - 154, 22)
-    scroll.frame = NSMakeRect(0, 83, w, h - 140)
+    let extra: CGFloat = replaceBar.isHidden ? 0 : 40
+    replaceBar.frame = NSMakeRect(14, 86, w - 28, 32)
+    scroll.frame = NSMakeRect(0, 83 + extra, w, h - 140 - extra)
     tabScroll.frame = NSMakeRect(14, h - 54, w - 135, 28)
     tabs.frame = NSMakeRect(0, 0, tabs.fittingSize.width, 28)
     zoom.frame = NSMakeRect(w - 96, h - 54, 82, 28)
@@ -183,6 +194,8 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     undo = []
     redo = []
     search.stringValue = ""
+    replaceBar.isHidden = true
+    replacement.stringValue = ""
     window.title = b.url?.lastPathComponent ?? "未命名表格"
     window.representedURL = b.url
     for v in tabButtons { v.removeFromSuperview() }
@@ -242,8 +255,8 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         "筛选中   "
         + sheet.filters.keys.sorted().map { Cell.letter($0) + " 包含 " + sheet.filters[$0]! }.joined(
           separator: "，")
-    } else if !book.xlsx && (sheet.sized || !sheet.styled.isEmpty) {
-      meta.stringValue = "请另存为 XLSX 以保留格式和行列尺寸"
+    } else if !book.xlsx && sheet.hasLayout {
+      meta.stringValue = "请另存为 XLSX 以保留布局和格式"
     }
     meta.textColor = book.warning == nil ? .secondaryLabelColor : .systemOrange
     meta.toolTip = book.warning
@@ -276,7 +289,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     }
     let c = grid.point
     editing = c
-    var f = grid.rect(c)
+    var f = grid.editorRect(c)
     f.size.width = max(f.width, min(grid.visibleRect.maxX - f.minX, 280))
     field.frame = f
     field.stringValue = e == nil ? sheet[c] : ""
@@ -317,7 +330,8 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     window.makeFirstResponder(grid)
     if !cancel {
       let c = grid.point
-      grid.select(Cell(c.row + (tab ? 0 : delta), c.col + (tab ? delta : 0)))
+      let last = delta > 0 ? sheet.merges[c] ?? c : c
+      grid.select(Cell(tab ? c.row : last.row + delta, tab ? last.col + delta : c.col))
     }
     return true
   }
@@ -351,6 +365,10 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
   func apply(_ values: [Cell: String]) {
     guard book.warning == nil, !values.isEmpty else {
       NSSound.beep()
+      return
+    }
+    guard !values.keys.contains(where: { sheet.anchor($0) != $0 }) else {
+      error(Problem("写入区域包含合并单元格，请先拆分。"))
       return
     }
     undo.append(swap(Change(index: index, values: values, location: grid.point)))
@@ -486,6 +504,7 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
     search.selectText(nil)
   }
   @objc func findNext() {
+    finish()
     let q = search.stringValue
     guard !q.isEmpty else { return }
     let start = grid.point
@@ -497,12 +516,19 @@ final class Editor: NSObject, NSWindowDelegate, NSTextFieldDelegate {
         if sheet[c].localizedCaseInsensitiveContains(q) {
           if i > start.row || (i == start.row && col > start.col) {
             grid.select(c)
+            findStatus.stringValue = c.name
             return
           }
           if first == nil { first = c }
         }
       }
     }
-    if let first { grid.select(first) } else { NSSound.beep() }
+    if let first {
+      grid.select(first)
+      findStatus.stringValue = first.name
+    } else {
+      findStatus.stringValue = "未找到"
+      NSSound.beep()
+    }
   }
 }

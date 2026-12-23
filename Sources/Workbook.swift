@@ -169,12 +169,21 @@ extension Book {
     if let data = parts["xl/styles.xml"] {
       let st = try xml(data).rootElement()!
       let fills = st.one("fills")?.elems("fill") ?? []
+      let borders = st.one("borders")?.elems("border") ?? []
       let fonts = st.one("fonts")?.elems("font") ?? []
       for xf in st.one("cellXfs")?.elems("xf") ?? [] {
         let fi = Int(xf.attr("fillId") ?? "") ?? -1
         let fo = Int(xf.attr("fontId") ?? "") ?? -1
         var style = CellStyle()
         style.source = styles.count
+        style.wrap = ["1", "true"].contains(xf.one("alignment")?.attr("wrapText") ?? "")
+        if let bi = Int(xf.attr("borderId") ?? ""), borders.indices.contains(bi) {
+          for side in ["left", "right", "top", "bottom"] {
+            if let line = borders[bi].one(side)?.attr("style"), line != "none" {
+              style.edges.insert(side)
+            }
+          }
+        }
         style.align = xf.one("alignment")?.attr("horizontal")
         style.percent = ["9", "10"].contains(xf.attr("numFmtId") ?? "")
         if fills.indices.contains(fi) {
@@ -203,10 +212,27 @@ extension Book {
       let root = try xml(parts[sheet.path]).rootElement()!
       guard let body = root.one("sheetData") else { throw bad }
       if [
-        "sheetProtection", "mergeCells", "dataValidations", "drawing", "tableParts",
+        "sheetProtection", "dataValidations", "drawing", "tableParts",
         "conditionalFormatting",
       ].contains(where: { root.one($0) != nil }) {
-        warning = "工作表包含保护、合并或高级格式，仅供预览。"
+        warning = "工作表包含保护或高级格式，仅供预览。"
+      }
+      if let pane = root.one("sheetViews")?.one("sheetView")?.one("pane") {
+        let x = Double(pane.attr("xSplit") ?? "0")
+        let y = Double(pane.attr("ySplit") ?? "0")
+        if pane.attr("state") == "frozen", x == 0 || x == 1, y == 0 || y == 1 {
+          sheet.frozenCol = x == 1
+          sheet.frozenRow = y == 1
+        } else {
+          warning = "仅支持冻结首行或首列，复杂窗格为只读。"
+        }
+      }
+      for m in root.one("mergeCells")?.elems("mergeCell") ?? [] {
+        let pair = (m.attr("ref") ?? "").split(separator: ":")
+        guard pair.count == 2, let a = Cell(String(pair[0])), let b = Cell(String(pair[1])) else {
+          throw bad
+        }
+        try sheet.register(a, b)
       }
       for col in root.one("cols")?.elems("col") ?? [] {
         if let a = Int(col.attr("min") ?? ""), let b = Int(col.attr("max") ?? ""), a > 0, a <= b,
@@ -254,6 +280,9 @@ extension Book {
           guard slots <= 3_000_000 else { throw bad }
           try sheet.put(value, c)
         }
+      }
+      if sheet.owners.contains(where: { $0.key != $0.value && !sheet[$0.key].isEmpty }) {
+        warning = "合并区域含隐藏数据，仅供预览。"
       }
       sheets.append(sheet)
       if sheet.formulas.contains(where: { (try? sheet.evaluate($0, [])) == nil }) {
@@ -314,6 +343,7 @@ extension Book {
       let root = doc.rootElement()!
       let body = root.one("sheetData")!
       root.one("dimension")?.detach()
+      sheet.writeLayout(root, body)
       try sheet.adjustXML(root, body)
       var dirty = Set(sheet.changes.keys).union(sheet.formulas)
       let content = dirty
@@ -496,9 +526,25 @@ extension XMLElement {
       xf.set("fillId", "0")
       xf.set("applyFill", "1")
     }
-    if let align = style.align {
+    if style.borderChanged, let borders = one("borders") {
+      let border = XMLElement(name: "border")
+      for side in ["left", "right", "top", "bottom", "diagonal"] {
+        let edge = XMLElement(name: side)
+        if style.edges.contains(side) {
+          edge.set("style", "thin")
+          let color = XMLElement(name: "color")
+          color.set("auto", "1")
+          edge.addChild(color)
+        }
+        border.addChild(edge)
+      }
+      xf.set("borderId", append(border, to: borders))
+      xf.set("applyBorder", "1")
+    }
+    if style.align != nil || style.wrap || xf.one("alignment") != nil {
       let a = xf.one("alignment") ?? XMLElement(name: "alignment")
-      a.set("horizontal", align)
+      if let align = style.align { a.set("horizontal", align) }
+      a.set("wrapText", style.wrap ? "1" : "0")
       if a.parent == nil { xf.insert(a, before: xf.one("protection")) }
       xf.set("applyAlignment", "1")
     }
@@ -507,5 +553,50 @@ extension XMLElement {
       xf.set("applyNumberFormat", "1")
     }
     return Int(append(xf, to: xfs))!
+  }
+}
+
+extension Sheet {
+  fileprivate func writeLayout(_ root: XMLElement, _ body: XMLElement) {
+    if paneChanged {
+      let views = root.one("sheetViews") ?? XMLElement(name: "sheetViews")
+      if views.parent == nil {
+        root.insert(views, before: root.one("sheetFormatPr") ?? root.one("cols") ?? body)
+      }
+      let view = views.one("sheetView") ?? XMLElement(name: "sheetView")
+      if view.parent == nil {
+        view.set("workbookViewId", "0")
+        views.addChild(view)
+      }
+      view.one("pane")?.detach()
+      for selection in view.elems("selection") { selection.detach() }
+      if frozenRow || frozenCol {
+        let pane = XMLElement(name: "pane")
+        if frozenRow { pane.set("ySplit", "1") }
+        if frozenCol { pane.set("xSplit", "1") }
+        pane.set("topLeftCell", Cell(frozenRow ? 1 : 0, frozenCol ? 1 : 0).name)
+        pane.set("activePane", frozenRow ? (frozenCol ? "bottomRight" : "bottomLeft") : "topRight")
+        pane.set("state", "frozen")
+        view.insertChild(pane, at: 0)
+      }
+    }
+    if mergeChanged {
+      root.one("mergeCells")?.detach()
+      if !merges.isEmpty {
+        let list = XMLElement(name: "mergeCells")
+        list.set("count", String(merges.count))
+        for a in merges.keys.sorted(by: { $0.name < $1.name }) {
+          let m = XMLElement(name: "mergeCell")
+          m.set("ref", a.name + ":" + merges[a]!.name)
+          list.addChild(m)
+        }
+        let prior = [
+          "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter",
+          "sortState", "dataConsolidate", "customSheetViews",
+        ]
+        let after = prior.compactMap { root.one($0)?.index }.max() ?? body.index
+        root.insertChild(list, at: after + 1)
+      }
+    }
   }
 }

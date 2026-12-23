@@ -40,11 +40,31 @@ struct Cell: Hashable {
   }
 }
 struct CellStyle: Hashable {
+  var wrap = false, edges = Set<String>(), borderChanged = false
   var source = 0, align: String?, percent = false, italic = false, clearFill = false,
     numberChanged = false
   var fill: String?, ink: String?, bold = false, decimals = false
 }
 final class Sheet {
+  var frozenRow = false, frozenCol = false, paneChanged = false, mergeChanged = false
+  var merges = [Cell: Cell](), owners = [Cell: Cell]()
+  var hasLayout: Bool { sized || !styled.isEmpty || paneChanged || mergeChanged }
+  func anchor(_ c: Cell) -> Cell { owners[c] ?? c }
+  func register(_ first: Cell, _ last: Cell) throws {
+    guard first.row >= 0, first.col >= 0, last.row >= first.row, last.col >= first.col,
+      last.row < 200000, last.col < 2048, first != last,
+      owners.count + (last.row - first.row + 1) * (last.col - first.col + 1) <= 200000
+    else { throw Problem("请选择至少两个单元格，合并区域总计不能超过 20 万格。") }
+    for r in first.row...last.row {
+      for k in first.col...last.col {
+        let c = Cell(r, k)
+        guard owners[c] == nil else { throw Problem("区域重叠，请先拆分原合并区域。") }
+        owners[c] = first
+      }
+    }
+    merges[first] = last
+  }
+
   var axes = [AxisEdit](), styled = Set<Cell>(), sized = false
   var widths = [Int: CGFloat](), heights = [Int: CGFloat](), filters = [Int: String]()
   var styles = [Cell: CellStyle]()
@@ -252,6 +272,14 @@ final class Book {
       if ext != "xlsx" {
         guard try sheet.materialized() == fresh.rows else { throw Problem("保存后字段不一致，请检查分隔符。") }
       } else {
+        guard sheet.merges == fresh.merges, sheet.frozenRow == fresh.frozenRow,
+          sheet.frozenCol == fresh.frozenCol
+        else { throw Problem("工作表布局校验失败。") }
+        for c in sheet.styled {
+          guard sheet.styles[c]?.wrap == fresh.styles[c]?.wrap,
+            sheet.styles[c]?.edges == fresh.styles[c]?.edges
+          else { throw Problem("单元格 " + c.name + " 的样式校验失败。") }
+        }
         for (r, row) in sheet.rows.enumerated() {
           for i in row.indices {
             let c = Cell(r, i)
